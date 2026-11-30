@@ -56,13 +56,19 @@ target_include_directories(traj_server PUBLIC
 ament_target_dependencies(traj_server
         ${dependencies})
 
+if(BUILD_TESTING)
+    find_package(ament_cmake_gtest REQUIRED)
+    ament_add_gtest(test_replan_prediction test/test_replan_prediction.cpp)
+    target_include_directories(test_replan_prediction PRIVATE include ${EIGEN3_INCLUDE_DIR})
+endif()
+
 install(
         TARGETS ego_planner_node traj_server
         DESTINATION lib/${PROJECT_NAME}
 )
 
 install(
-        DIRECTORY launch
+        DIRECTORY launch config
         DESTINATION share/${PROJECT_NAME}/
 )
 

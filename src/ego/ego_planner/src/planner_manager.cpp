@@ -4,6 +4,9 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <limits>
+#include <chrono>
+#include <cstdint>
 
 namespace ego_planner
 {
@@ -22,6 +25,17 @@ namespace ego_planner
         node->declare_parameter("manager/planning_horizon", 5.0);
         node->declare_parameter("manager/use_distinctive_trajs", false);
         node->declare_parameter("manager/drone_id", -1);
+        node->declare_parameter("feasibility/mode", "legacy_norm");
+        node->declare_parameter("feasibility/v_up_max", 1.0);
+        node->declare_parameter("feasibility/v_down_max", 1.0);
+        node->declare_parameter("feasibility/enforce_total_speed", true);
+        node->declare_parameter("feasibility/gravity_mps2", 9.81);
+        node->declare_parameter("feasibility/hover_thrust", 0.864);
+        node->declare_parameter("feasibility/min_thrust", 0.08);
+        node->declare_parameter("feasibility/max_thrust", 0.95);
+        node->declare_parameter("feasibility/thrust_reserve_mps2", 0.5);
+        node->declare_parameter("feasibility/tilt_plan_deg", 25.0);
+        node->declare_parameter("feasibility/vertical_force_min_mps2", 1.0);
 
         node->get_parameter("manager/max_vel", pp_.max_vel_);
         node->get_parameter("manager/max_acc", pp_.max_acc_);
@@ -31,6 +45,48 @@ namespace ego_planner
         node->get_parameter("manager/planning_horizon", pp_.planning_horizen_);
         node->get_parameter("manager/use_distinctive_trajs", pp_.use_distinctive_trajs);
         node->get_parameter("manager/drone_id", pp_.drone_id);
+        std::string feasibility_mode;
+        node->get_parameter("feasibility/mode", feasibility_mode);
+        if (feasibility_mode == "legacy_norm")
+            feasibility_limits_.mode = FeasibilityMode::legacy_norm;
+        else if (feasibility_mode == "quadrotor")
+            feasibility_limits_.mode = FeasibilityMode::quadrotor;
+        else
+            throw std::invalid_argument("feasibility/mode must be legacy_norm or quadrotor");
+        feasibility_limits_.legacy_velocity_max = pp_.max_vel_;
+        feasibility_limits_.legacy_acceleration_max = pp_.max_acc_;
+        feasibility_limits_.legacy_jerk_max = pp_.max_jerk_;
+        feasibility_limits_.v_xy_max = pp_.max_vel_;
+        feasibility_limits_.v_total_max = pp_.max_vel_;
+        feasibility_limits_.v_up_max = node->get_parameter("feasibility/v_up_max").as_double();
+        feasibility_limits_.v_down_max = node->get_parameter("feasibility/v_down_max").as_double();
+        feasibility_limits_.enforce_total_speed =
+            node->get_parameter("feasibility/enforce_total_speed").as_bool();
+        feasibility_limits_.gravity = node->get_parameter("feasibility/gravity_mps2").as_double();
+        feasibility_limits_.hover_thrust = node->get_parameter("feasibility/hover_thrust").as_double();
+        feasibility_limits_.thrust_min = node->get_parameter("feasibility/min_thrust").as_double();
+        feasibility_limits_.thrust_max = node->get_parameter("feasibility/max_thrust").as_double();
+        feasibility_limits_.thrust_reserve = node->get_parameter("feasibility/thrust_reserve_mps2").as_double();
+        feasibility_limits_.tilt_plan_rad = node->get_parameter("feasibility/tilt_plan_deg").as_double() * M_PI / 180.0;
+        feasibility_limits_.vertical_force_min = node->get_parameter("feasibility/vertical_force_min_mps2").as_double();
+        feasibility_limits_.software_acceleration_max = pp_.max_acc_;
+        feasibility_limits_.jerk_max = pp_.max_jerk_;
+        feasibility_limits_.feasibility_tolerance = pp_.feasibility_tolerance_;
+        feasibility_limits_.validation_tolerance = node->declare_parameter(
+            "feasibility/validation_tolerance", 1e-5);
+        feasibility_limits_.max_time_scale = node->declare_parameter(
+            "feasibility/max_time_scale", 4.0);
+        feasibility_limits_.velocity_scale = std::max({feasibility_limits_.v_xy_max,
+            feasibility_limits_.v_up_max, feasibility_limits_.v_down_max});
+        feasibility_limits_.force_scale = std::max(feasibility_limits_.planned_force_max(), 1.0);
+        feasibility_limits_.tilt_scale = std::max(pp_.max_acc_, feasibility_limits_.gravity *
+            feasibility_limits_.tan_tilt());
+        feasibility_limits_.vertical_force_scale = feasibility_limits_.gravity;
+        feasibility_limits_.acceleration_scale = pp_.max_acc_;
+        feasibility_limits_.jerk_scale = pp_.max_jerk_;
+        const auto feasibility_config = validateFeasibilityLimits(feasibility_limits_);
+        if (!feasibility_config.valid)
+            throw std::invalid_argument("invalid EGO feasibility profile: " + feasibility_config.reason);
 
         if (!std::isfinite(pp_.max_vel_) || pp_.max_vel_ <= 0.0 ||
             !std::isfinite(pp_.max_acc_) || pp_.max_acc_ <= 0.0 ||
@@ -50,6 +106,7 @@ namespace ego_planner
 
         bspline_optimizer_ = std::make_unique<BsplineOptimizer>();
         bspline_optimizer_->setParam(node);
+        bspline_optimizer_->setFeasibilityLimits(feasibility_limits_);
         bspline_optimizer_->setEnvironment(grid_map_);
         bspline_optimizer_->a_star_ = std::make_shared<AStar>();
         bspline_optimizer_->a_star_->initGridMap(grid_map_, Eigen::Vector3i(100, 100, 100));
@@ -62,11 +119,62 @@ namespace ego_planner
                                           Eigen::Vector3d local_target_vel, bool flag_polyInit,
                                           bool flag_randomPolyTraj)
     {
+        using SteadyClock = std::chrono::steady_clock;
+        const uint64_t plan_id = ++next_plan_attempt_id_;
+        const auto plan_wall_start = SteadyClock::now();
+        auto phase_wall_start = plan_wall_start;
+        double init_wall_ms = 0.0;
+        double optimizer_wall_ms = 0.0;
+        const char* rejection_reason = "planning_failure";
+        bool plan_accepted = false;
+        const int trajectory_id_before = local_data_.traj_id_;
+        const char* profile_name = feasibility_limits_.mode == FeasibilityMode::quadrotor ? "quadrotor" : "legacy_norm";
+        struct PlanAttemptSummary
+        {
+            rclcpp::Logger logger;
+            uint64_t plan_id;
+            int drone_id;
+            int& trajectory_id;
+            int trajectory_id_before;
+            const char* frame_id;
+            const char*& rejection_reason;
+            bool& accepted;
+            SteadyClock::time_point wall_start;
+            double& init_ms;
+            double& optimizer_ms;
+            ~PlanAttemptSummary()
+            {
+                const double total_ms = std::chrono::duration<double, std::milli>(
+                    SteadyClock::now() - wall_start).count();
+                RCLCPP_INFO(logger,
+                    "EGO_PLAN_EVENT plan_id=%llu traj_id=%d previous_traj_id=%d drone_id=%d "
+                    "frame=%s result=%s reason=%s init_ms=%.3f optimizer_ms=%.3f "
+                    "postprocess_ms=%.3f total_steady_ms=%.3f",
+                    static_cast<unsigned long long>(plan_id), trajectory_id, trajectory_id_before,
+                    drone_id, frame_id, accepted ? "accepted" : "rejected", rejection_reason,
+                    init_ms, optimizer_ms, std::max(0.0, total_ms - init_ms - optimizer_ms), total_ms);
+            }
+        } plan_summary{rclcpp::get_logger("EGOPlannerManager"), plan_id, pp_.drone_id,
+                       local_data_.traj_id_, trajectory_id_before, grid_map_->frameId().c_str(),
+                       rejection_reason, plan_accepted, plan_wall_start, init_wall_ms, optimizer_wall_ms};
+        RCLCPP_INFO(rclcpp::get_logger("EGOPlannerManager"),
+            "EGO_PLAN_EVENT plan_id=%llu event=start frame=%s profile=%s "
+            "start_p=[%.3f,%.3f,%.3f] start_v=[%.3f,%.3f,%.3f] start_a=[%.3f,%.3f,%.3f] "
+            "local_goal=[%.3f,%.3f,%.3f] distance=%.3f "
+            "limits=[%.3f m/s, %.3f m/s2, %.3f m/s3] map_generation=%llu map_age_sec=%.3f",
+            static_cast<unsigned long long>(plan_id), grid_map_->frameId().c_str(), profile_name,
+            start_pt.x(), start_pt.y(), start_pt.z(), start_vel.x(), start_vel.y(), start_vel.z(),
+            start_acc.x(), start_acc.y(), start_acc.z(),
+            local_target_pt.x(), local_target_pt.y(), local_target_pt.z(),
+            (start_pt-local_target_pt).norm(), pp_.max_vel_, pp_.max_acc_, pp_.max_jerk_,
+            static_cast<unsigned long long>(grid_map_->generation()), grid_map_->cloudAgeSeconds());
         if (!start_pt.allFinite() || !local_target_pt.allFinite() ||
             !grid_map_->isInMap(start_pt) || !grid_map_->isInMap(local_target_pt))
         {
+            rejection_reason = "outside_map_or_nonfinite_state";
             RCLCPP_ERROR(rclcpp::get_logger("EGOPlannerManager"),
                          "Rejecting plan: start or local goal is outside the configured occupancy-map bounds");
+            rejection_reason = "outside_map_or_nonfinite_state";
             return false;
         }
         static int count = 0;
@@ -76,6 +184,7 @@ namespace ego_planner
         if ((start_pt - local_target_pt).norm() < 1e-3)
         {
             cout << "Close to goal" << endl;
+            rejection_reason = "zero_length_local_goal";
             continous_failures_count_++;
             return false;
         }
@@ -85,6 +194,7 @@ namespace ego_planner
         rclcpp::Time t_start = clock_->now();
         rclcpp::Duration t_init(0, 0), t_opt(0, 0), t_refine(0, 0);
 
+        phase_wall_start = SteadyClock::now();
         /*** STEP 1: INIT
         根据起始点和目标点的距离计算首个时间步长ts,向量的模大于0.1则用1.5倍否则用5倍
         ***/
@@ -166,7 +276,10 @@ namespace ego_planner
                     if (dense_enough)
                         break;
                     if (spans >= 256)
+                    {
+                        rejection_reason = "initial_sampling_density_limit";
                         return false;
+                    }
                     spans = std::min(256, 2 * spans);
                 }
             }
@@ -261,13 +374,19 @@ namespace ego_planner
         // 将轨迹变为B样条轨迹
         Eigen::MatrixXd ctrl_pts, ctrl_pts_temp;
         if (!UniformBspline::parameterizeToBspline(ts, point_set, start_end_derivatives, ctrl_pts))
+        {
+            rejection_reason = "initial_bspline_parameterization_failed";
             return false;
+        }
 
         vector<std::pair<int, int>> segments;
         segments = bspline_optimizer_->initControlPoints(ctrl_pts, true);
         // 计算时间差并更新时间
         auto now = clock_->now();
         t_init = now - t_start;
+        init_wall_ms = std::chrono::duration<double, std::milli>(
+            SteadyClock::now() - phase_wall_start).count();
+        phase_wall_start = SteadyClock::now();
         t_start = now;
 
         /*** STEP 2: OPTIMIZE ***/
@@ -321,10 +440,12 @@ namespace ego_planner
             visualization_->displayInitPathList(point_set, 0.2, 0);
         }
 
-        cout << "plan_success=" << flag_step_1_success << endl;
+        optimizer_wall_ms = std::chrono::duration<double, std::milli>(
+            SteadyClock::now() - phase_wall_start).count();
         if (!flag_step_1_success)
         {
             visualization_->displayOptimalList(ctrl_pts, 0);
+            rejection_reason = "rebound_optimizer_failed";
             continous_failures_count_++;
             return false;
         }
@@ -335,36 +456,102 @@ namespace ego_planner
         const auto dynamically_feasible = [&](UniformBspline& candidate, double& ratio) {
             candidate.setPhysicalLimits(pp_.max_vel_, pp_.max_acc_, pp_.max_jerk_,
                                         pp_.feasibility_tolerance_);
+            candidate.setFeasibilityLimits(feasibility_limits_);
             return candidate.checkFeasibility(ratio);
         };
         double scale = 1.0;
         bool feasible = dynamically_feasible(pos, scale);
         if (!feasible && pp_.drone_id <= 0 && std::isfinite(scale))
         {
-            // Reuse the optimized geometry, but give all of its spans more
-            // time. Refit the six endpoint controls for the new time step so
-            // the command starts with the original physical derivatives.
             const int spans = static_cast<int>(ctrl_pts.cols()) - 3;
+            if (spans <= 0)
+            {
+                rejection_reason = "invalid_spline_span_count";
+                return false;
+            }
             vector<Eigen::Vector3d> samples;
-            samples.reserve(spans + 1);
+            samples.reserve(static_cast<size_t>(spans + 1));
             for (int i = 0; i <= spans; ++i)
                 samples.push_back(pos.evaluateDeBoorT(i * ts));
             samples.front() = start_pt;
             samples.back() = local_target_pt;
             bspline_optimizer_->ref_pts_ = samples;
 
-            const double initial_scale = scale;
-            double fitted_dt = ts * scale * 1.03;
-            for (int attempt = 0; attempt < 6 && !feasible; ++attempt)
+            // For the selected convex quadrotor envelope, affine knot dilation
+            // keeps the geometric curve exactly fixed and reduces v/a/j by
+            // 1/r, 1/r^2 and 1/r^3. Find the minimum pure-dilation bracket first.
+            // Refit changes the curve, so every refit is re-optimized and fully
+            // revalidated rather than inheriting this monotonicity assumption.
+            double minimum_scale = std::max(1.0, scale * 1.001);
+            if (feasibility_limits_.mode == FeasibilityMode::quadrotor)
             {
-                Eigen::MatrixXd controls;
-                if (!UniformBspline::parameterizeToBspline(fitted_dt, samples, start_end_derivatives, controls))
+                double low = 1.0;
+                double high = std::min(feasibility_limits_.max_time_scale,
+                                       std::max(1.02, scale * 1.05));
+                bool high_feasible = false;
+                for (int grow = 0; grow < 8; ++grow)
+                {
+                    UniformBspline stretched = pos;
+                    double candidate_scale = 1.0;
+                    if (!stretched.scaleTimeUniform(high))
+                        break;
+                    high_feasible = dynamically_feasible(stretched, candidate_scale);
+                    if (high_feasible)
+                        break;
+                    low = high;
+                    if (high >= feasibility_limits_.max_time_scale)
+                        break;
+                    high = std::min(feasibility_limits_.max_time_scale, high * 1.7);
+                }
+                if (!high_feasible)
+                {
+                    rejection_reason = "pure_time_dilation_exceeded_max_scale";
+                    RCLCPP_WARN(rclcpp::get_logger("EGOPlannerManager"),
+                        "Quadrotor retiming could not satisfy the pure-dilation bound before max_time_scale=%.3f",
+                        feasibility_limits_.max_time_scale);
+                    return false;
+                }
+                for (int bisect = 0; bisect < 12; ++bisect)
+                {
+                    const double middle = 0.5 * (low + high);
+                    UniformBspline stretched = pos;
+                    double candidate_scale = 1.0;
+                    if (stretched.scaleTimeUniform(middle) &&
+                        dynamically_feasible(stretched, candidate_scale))
+                        high = middle;
+                    else
+                        low = middle;
+                }
+                minimum_scale = high;
+            }
+
+            constexpr int kRetimingAttempts = 8;
+            const double initial_scale = minimum_scale;
+            double fitted_dt = ts * minimum_scale * 1.01;
+            for (int attempt = 0; attempt < kRetimingAttempts && !feasible; ++attempt)
+            {
+                if (fitted_dt > ts * feasibility_limits_.max_time_scale)
                     break;
+                Eigen::MatrixXd controls;
+                if (!UniformBspline::parameterizeToBspline(fitted_dt, samples,
+                                                            start_end_derivatives, controls))
+                {
+                    rejection_reason = "retimed_parameterization_failed";
+                    break;
+                }
                 Eigen::MatrixXd optimized_controls;
-                if (bspline_optimizer_->BsplineOptimizeTrajRefine(controls, fitted_dt, optimized_controls))
+                const bool refined_ok = bspline_optimizer_->BsplineOptimizeTrajRefine(
+                    controls, fitted_dt, optimized_controls);
+                if (refined_ok)
                 {
                     UniformBspline refined(optimized_controls, 3, fitted_dt);
-                    if (dynamically_feasible(refined, scale) && collisionFree(refined, pp_.max_vel_))
+                    double refined_scale = 1.0;
+                    const bool refined_dynamic = dynamically_feasible(refined, refined_scale);
+                    Eigen::Vector3d refined_blocked = Eigen::Vector3d::Constant(
+                        std::numeric_limits<double>::quiet_NaN());
+                    const bool refined_clear = refined_dynamic &&
+                        collisionFree(refined, pp_.max_vel_, &refined_blocked);
+                    if (refined_dynamic && refined_clear)
                     {
                         pos = std::move(refined);
                         feasible = true;
@@ -373,24 +560,70 @@ namespace ego_planner
                 if (!feasible)
                 {
                     UniformBspline fitted(controls, 3, fitted_dt);
-                    if (dynamically_feasible(fitted, scale) && collisionFree(fitted, pp_.max_vel_))
+                    double fitted_scale = 1.0;
+                    const bool fitted_dynamic = dynamically_feasible(fitted, fitted_scale);
+                    Eigen::Vector3d fitted_blocked = Eigen::Vector3d::Constant(
+                        std::numeric_limits<double>::quiet_NaN());
+                    const bool fitted_clear = fitted_dynamic &&
+                        collisionFree(fitted, pp_.max_vel_, &fitted_blocked);
+                    if (fitted_dynamic && fitted_clear)
                     {
                         pos = std::move(fitted);
                         feasible = true;
                     }
+                    else
+                    {
+                        scale = fitted_scale;
+                        // A re-fit/refine can change feasibility non-monotonically.
+                        // Increase time with a fixed bound and re-run every check.
+                        fitted_dt *= std::clamp(std::isfinite(scale) ? scale * 1.04 : 1.5,
+                                                1.15, 1.7);
+                    }
                 }
-                if (feasible)
-                    RCLCPP_INFO(rclcpp::get_logger("EGOPlannerManager"),
-                                "Retimed feasible spline: %.3f -> %.3f s (initial derivative scale %.2f)",
-                                ts * spans, fitted_dt * spans, initial_scale);
-                else if (std::isfinite(scale))
-                    fitted_dt *= std::clamp(scale * 1.03, 1.18, 1.55);
-                else
-                    break;
             }
+            if (feasible)
+                RCLCPP_INFO(rclcpp::get_logger("EGOPlannerManager"),
+                    "Retimed spline feasible: pure_scale_min=%.4f final_duration=%.3f s attempts<=%d",
+                    initial_scale, pos.getTimeSum(), kRetimingAttempts);
+            else
+                rejection_reason = "retimed_candidates_failed_dynamic_or_collision_validation";
         }
-        if (!feasible || !collisionFree(pos, pp_.max_vel_))
+        Eigen::Vector3d first_collision_rejection = Eigen::Vector3d::Constant(
+            std::numeric_limits<double>::quiet_NaN());
+        const bool collision_clear = feasible &&
+            collisionFree(pos, pp_.max_vel_, &first_collision_rejection);
+        if (!feasible || !collision_clear)
         {
+            if (!feasible && feasibility_limits_.mode == FeasibilityMode::quadrotor)
+            {
+                auto velocity = pos.getDerivative();
+                auto acceleration = velocity.getDerivative();
+                auto jerk = acceleration.getDerivative();
+                const auto report = validateDerivativeControlPoints(velocity.getControlPoint(),
+                    acceleration.getControlPoint(), jerk.getControlPoint(), feasibility_limits_);
+                RCLCPP_WARN(rclcpp::get_logger("EGOPlannerManager"),
+                    "Quadrotor candidate dynamic rejection: valid=%d feasible=%d required_time_scale=%.4f "
+                    "max_violation=%.5f worst=%s cp=%ld vmax=%.3f amax=%.3f thrustmax=%.3f "
+                    "tiltmax_deg=%.2f fzmin=%.3f jerkmax=%.3f",
+                    report.valid, report.feasible, report.required_time_scale,
+                    report.max_normalized_violation, report.worst_constraint.c_str(),
+                    static_cast<long>(report.offending_control_point), report.max_speed,
+                    report.max_acceleration, report.max_thrust_acceleration,
+                    report.max_tilt_rad * 180.0 / M_PI, report.min_vertical_force, report.max_jerk);
+            }
+            if (feasible && first_collision_rejection.allFinite())
+            {
+                const bool rejection_in_map = grid_map_->isInMap(first_collision_rejection);
+                const int rejection_occupancy = rejection_in_map ?
+                    grid_map_->getInflateOccupancy(first_collision_rejection) : -1;
+                RCLCPP_WARN(rclcpp::get_logger("EGOPlannerManager"),
+                    "Rejecting final spline at first blocked sample [%.3f %.3f %.3f], "
+                    "in_map=%s inflate_occupancy=%d",
+                    first_collision_rejection.x(), first_collision_rejection.y(),
+                    first_collision_rejection.z(), rejection_in_map ? "true" : "false",
+                    rejection_occupancy);
+            }
+            rejection_reason = feasible ? "final_collision_check_failed" : "dynamic_retiming_failed";
             RCLCPP_WARN(rclcpp::get_logger("EGOPlannerManager"),
                         "Rejecting final spline: %s",
                         feasible ? "inflated occupancy or map bounds" : "no fit met the dynamic and occupancy limits");
@@ -401,8 +634,24 @@ namespace ego_planner
         // t_refine = ros::Time::now() - t_start;
         t_refine = clock_->now() - t_start;
 
-        // save planned results
+        // Save planned results only after the dynamic and collision validator passes.
         updateTrajInfo(pos, clock_->now());
+        plan_accepted = true;
+        rejection_reason = "none";
+        const auto peak_norm = [](const Eigen::MatrixXd& controls) {
+            return controls.cols() > 0 ? controls.colwise().norm().maxCoeff() : 0.0;
+        };
+        auto velocity = pos.getDerivative();
+        auto acceleration = velocity.getDerivative();
+        auto jerk = acceleration.getDerivative();
+        RCLCPP_INFO(rclcpp::get_logger("EGOPlannerManager"),
+            "EGO_PLAN_EVENT plan_id=%llu traj_id=%d frame=%s duration_sec=%.3f "
+            "control_points=%ld derivative_control_point_peaks=[v=%.3f,a=%.3f,j=%.3f] "
+            "ros_phase_sec=[init=%.6f,optimizer=%.6f,postprocess=%.6f]",
+            static_cast<unsigned long long>(plan_id), local_data_.traj_id_, grid_map_->frameId().c_str(),
+            local_data_.duration_, static_cast<long>(pos.getControlPoint().cols()),
+            peak_norm(velocity.getControlPoint()), peak_norm(acceleration.getControlPoint()),
+            peak_norm(jerk.getControlPoint()), t_init.seconds(), t_opt.seconds(), t_refine.seconds());
 
         static double sum_time = 0;
         static int count_success = 0;
@@ -634,7 +883,8 @@ namespace ego_planner
         return true;
     }
 
-    bool EGOPlannerManager::collisionFree(UniformBspline& spline, double speed_bound)
+    bool EGOPlannerManager::collisionFree(UniformBspline& spline, double speed_bound,
+                                               Eigen::Vector3d* first_rejection)
     {
         const double duration = spline.getTimeSum();
         const double resolution = grid_map_->getResolution();
@@ -649,6 +899,27 @@ namespace ego_planner
         {
             const Eigen::Vector3d point = spline.evaluateDeBoorT(duration * i / intervals);
             if (!point.allFinite() || grid_map_->getInflateOccupancy(point) != 0)
+            {
+                if (first_rejection) *first_rejection = point;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool EGOPlannerManager::collisionFreeWindow(UniformBspline& spline, double speed_bound,
+                                                 double begin, double end)
+    {
+        const double duration = spline.getTimeSum();
+        if (!std::isfinite(begin) || !std::isfinite(end) || begin < 0.0 || end < begin ||
+            end > duration || !std::isfinite(speed_bound) || speed_bound <= 0.0)
+            return false;
+        const double step = std::min(0.05, 0.25 * grid_map_->getResolution() / speed_bound);
+        const int count = std::max(1, static_cast<int>(std::ceil((end - begin) / step)));
+        for (int i = 0; i <= count; ++i)
+        {
+            const Eigen::Vector3d point = spline.evaluateDeBoorT(begin + (end - begin) * i / count);
+            if (!point.allFinite() || !grid_map_->isInMap(point) || grid_map_->getInflateOccupancy(point) != 0)
                 return false;
         }
         return true;
@@ -726,6 +997,16 @@ namespace ego_planner
                 continue;
             UniformBspline candidate(control_points, 3, sample_dt);
             candidate.setPhysicalLimits(correction_speed, pp_.max_acc_, pp_.max_jerk_, 0.0);
+            auto correction_limits=feasibility_limits_;
+            correction_limits.legacy_velocity_max=correction_speed;
+            correction_limits.v_xy_max=std::min(correction_limits.v_xy_max,correction_speed);
+            correction_limits.v_total_max=std::min(correction_limits.v_total_max,correction_speed);
+            correction_limits.legacy_acceleration_max=pp_.max_acc_;
+            correction_limits.legacy_jerk_max=pp_.max_jerk_;
+            correction_limits.software_acceleration_max=pp_.max_acc_;
+            correction_limits.jerk_max=pp_.max_jerk_;
+            correction_limits.velocity_scale=correction_speed;
+            candidate.setFeasibilityLimits(correction_limits);
             double required_scale = 1.0;
             if (!candidate.checkFeasibility(required_scale, false))
             {
@@ -793,7 +1074,7 @@ namespace ego_planner
         local_data_.acceleration_traj_ = local_data_.velocity_traj_.getDerivative();
         local_data_.start_pos_ = local_data_.position_traj_.evaluateDeBoorT(0.0);
         local_data_.duration_ = local_data_.position_traj_.getTimeSum();
-        local_data_.traj_id_ += 1;
+        local_data_.traj_id_ = ++last_trajectory_id_;
     }
 
 } // namespace ego_planner

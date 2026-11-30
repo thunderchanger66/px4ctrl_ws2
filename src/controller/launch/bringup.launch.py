@@ -31,12 +31,21 @@ def generate_launch_description():
     wait_for_stable_px4 = LaunchConfiguration('wait_for_stable_px4')
     controller_params = LaunchConfiguration('controller_params')
     odom_bridge_params = LaunchConfiguration('odom_bridge_params')
+    ego_feasibility_profile = LaunchConfiguration('ego_feasibility_profile')
+    replan_args = {
+        'replan_prediction_enabled': 'false', 'replan_prediction_model': 'cv',
+        'replan_switch_lead_sec': '0.20', 'replan_max_switch_lateness_sec': '0.04',
+        'replan_max_state_age_sec': '0.30', 'replan_max_prediction_sec': '0.45',
+        'replan_max_map_age_sec': '0.50', 'replan_max_switch_position_error': '0.20',
+        'replan_max_switch_velocity_error': '0.40'}
+    replan_cfg = {key: LaunchConfiguration(key) for key in replan_args}
 
     ego = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(
             ego_share, 'launch', 'single_uav_gazebo.launch.py')),
         launch_arguments={
             'use_sim_time': use_sim_time,
+            'feasibility_profile': ego_feasibility_profile,
             'planning_frame': 'lidar',
             'odom_topic': '/fastlio2/lio_odom',
             'cloud_topic': '/fastlio2/world_cloud',
@@ -50,6 +59,15 @@ def generate_launch_description():
             'collision_clearance': LaunchConfiguration('ego_collision_clearance'),
             'min_flight_height': LaunchConfiguration('ego_min_flight_height'),
             'goal_tolerance': LaunchConfiguration('ego_goal_tolerance'),
+            'goal_stability_enabled': LaunchConfiguration('ego_goal_stability_enabled'),
+            'goal_stable_duration_sec': LaunchConfiguration('ego_goal_stable_duration_sec'),
+            **{'replan_' + key.split('/', 1)[1].replace('/', '_'): value
+               for key, value in zip((
+                   'replan/prediction_enabled', 'replan/prediction_model', 'replan/switch_lead_sec',
+                   'replan/max_switch_lateness_sec', 'replan/max_state_age_sec',
+                   'replan/max_prediction_sec', 'replan/max_map_age_sec',
+                   'replan/max_switch_position_error', 'replan/max_switch_velocity_error'),
+                   replan_cfg.values())},
         }.items(),
     )
     rviz = IncludeLaunchDescription(
@@ -79,6 +97,9 @@ def generate_launch_description():
         DeclareLaunchArgument('odom_bridge_params',
                               default_value=os.path.join(
                                   bridge_share, 'config', 'fastlio2_px4_odom_bridge.yaml')),
+        DeclareLaunchArgument('ego_feasibility_profile', default_value=os.path.join(
+            ego_share, 'config', 'legacy_norm.yaml'),
+            description='EGO feasibility profile; quadrotor_sitl.yaml is opt-in'),
         DeclareLaunchArgument('ego_max_vel', default_value='1.5'),
         DeclareLaunchArgument('ego_max_acc', default_value='1.5'),
         DeclareLaunchArgument('ego_max_jerk', default_value='4.0'),
@@ -88,6 +109,9 @@ def generate_launch_description():
         DeclareLaunchArgument('ego_collision_clearance', default_value='0.65'),
         DeclareLaunchArgument('ego_min_flight_height', default_value='0.25'),
         DeclareLaunchArgument('ego_goal_tolerance', default_value='0.05'),
+        DeclareLaunchArgument('ego_goal_stability_enabled', default_value='false'),
+        DeclareLaunchArgument('ego_goal_stable_duration_sec', default_value='0.40'),
+        *[DeclareLaunchArgument(name, default_value=value) for name, value in replan_args.items()],
         ExecuteProcess(
             cmd=['MicroXRCEAgent', 'udp4', '-p', agent_port],
             name='micro_xrce_agent', output='screen', condition=IfCondition(start_agent)),

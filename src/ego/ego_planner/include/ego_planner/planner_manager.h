@@ -2,8 +2,10 @@
 #define _PLANNER_MANAGER_H_
 
 #include <stdlib.h>
+#include <cstdint>
 
 #include <bspline_opt/bspline_optimizer.h>
+#include <bspline_opt/quadrotor_feasibility.h>
 #include <bspline_opt/uniform_bspline.h>
 #include <traj_utils/msg/data_disp.hpp>
 #include <plan_env/grid_map.h>
@@ -73,10 +75,18 @@ namespace ego_planner
         BsplineOptimizer::Ptr bspline_optimizer_;
 
         int continous_failures_count_{0};
+        uint64_t next_plan_attempt_id_{0};
+        int last_trajectory_id_{0};
+        FeasibilityLimits feasibility_limits_;
 
         void updateTrajInfo(const UniformBspline& position_traj, const rclcpp::Time time_now);
 
-        bool collisionFree(UniformBspline& spline, double speed_bound);
+    public:
+        bool collisionFree(UniformBspline& spline, double speed_bound,
+                           Eigen::Vector3d* first_rejection = nullptr);
+        bool collisionFreeWindow(UniformBspline& spline, double speed_bound, double begin, double end);
+
+    private:
 
         // !SECTION stable
 

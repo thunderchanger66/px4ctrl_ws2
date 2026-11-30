@@ -1,6 +1,8 @@
 #include <ego_planner/ego_replan_fsm.h>
 
 #include <memory>
+#include <chrono>
+#include <algorithm>
 #include <stdexcept>
 namespace ego_planner
 {
@@ -12,6 +14,7 @@ namespace ego_planner
         exec_state_ = INIT;
         have_target_ = false;
         have_odom_ = false;
+        odom_acc_.setZero();
         have_recv_pre_agent_ = false;
         flag_escape_emergency_ = true;
 
@@ -20,6 +23,8 @@ namespace ego_planner
         node_->declare_parameter("fsm/thresh_no_replan_meter", -1.0);
         node_->declare_parameter("fsm/goal_tolerance_m", 0.20);
         node_->declare_parameter("fsm/goal_speed_tolerance_mps", 0.20);
+        node_->declare_parameter("fsm/goal_stability_enabled", false);
+        node_->declare_parameter("fsm/goal_stable_duration_sec", 0.40);
         node_->declare_parameter("fsm/replan_retry_interval", 0.25);
         node_->declare_parameter("fsm/odom_timeout_sec", 0.5);
         node_->declare_parameter("fsm/odom_max_speed_mps", 5.0);
@@ -36,9 +41,13 @@ namespace ego_planner
         node_->get_parameter("fsm/thresh_no_replan_meter", no_replan_thresh_);
         node_->get_parameter("fsm/goal_tolerance_m", goal_tolerance_);
         node_->get_parameter("fsm/goal_speed_tolerance_mps", goal_speed_tolerance_);
+        node_->get_parameter("fsm/goal_stability_enabled", goal_stability_enabled_);
+        node_->get_parameter("fsm/goal_stable_duration_sec", goal_stable_duration_);
         node_->get_parameter("fsm/replan_retry_interval", replan_retry_interval_);
         if (!std::isfinite(goal_speed_tolerance_) || goal_speed_tolerance_ <= 0.0)
             goal_speed_tolerance_ = 0.20;
+        if (!std::isfinite(goal_stable_duration_) || goal_stable_duration_ < 0.0 || goal_stable_duration_ > 5.0)
+            throw std::invalid_argument("fsm/goal_stable_duration_sec must be in [0, 5]");
         if (!std::isfinite(replan_retry_interval_) || replan_retry_interval_ < 0.05)
         {
             RCLCPP_WARN(node_->get_logger(), "fsm/replan_retry_interval must be >= 0.05; using 0.25 s");
@@ -58,6 +67,32 @@ namespace ego_planner
         node_->get_parameter("fsm/realworld_experiment", flag_realworld_experiment_);
         node_->get_parameter("fsm/fail_safe", enable_fail_safe_);
         node_->get_parameter("fsm/wait_for_stable_px4", wait_for_stable_px4_);
+
+        prediction_enabled_ = node_->declare_parameter("replan/prediction_enabled", false);
+        const auto prediction_model = node_->declare_parameter<std::string>("replan/prediction_model", "cv");
+        acceleration_prediction_ = prediction_model == "ca";
+        switch_lead_ = node_->declare_parameter("replan/switch_lead_sec", 0.15);
+        switch_lateness_ = node_->declare_parameter("replan/max_switch_lateness_sec", 0.05);
+        prediction_age_ = node_->declare_parameter("replan/max_state_age_sec", 0.25);
+        prediction_horizon_ = node_->declare_parameter("replan/max_prediction_sec", 0.40);
+        prediction_map_age_ = node_->declare_parameter("replan/max_map_age_sec", 0.50);
+        switch_position_error_ = node_->declare_parameter("replan/max_switch_position_error", 0.20);
+        switch_velocity_error_ = node_->declare_parameter("replan/max_switch_velocity_error", 0.40);
+        if (prediction_enabled_)
+        {
+            if (prediction_model != "cv" && prediction_model != "ca")
+                throw std::invalid_argument("replan/prediction_model must be cv or ca");
+            for (double value : {switch_lead_, switch_lateness_, prediction_age_, prediction_horizon_,
+                                 prediction_map_age_, switch_position_error_, switch_velocity_error_})
+                if (!std::isfinite(value) || value <= 0.0)
+                    throw std::invalid_argument("replan limits must be finite and positive");
+            if (switch_lead_ < 0.06 || switch_lead_ > prediction_horizon_ || switch_lateness_ > 0.15)
+                throw std::invalid_argument("invalid replan switch timing limits");
+            switch_pub_ = node_->create_publisher<traj_utils::msg::TrajectorySwitch>("planning/switch", 10);
+            switch_status_sub_ = node_->create_subscription<traj_utils::msg::TrajectorySwitchStatus>(
+                "planning/switch_status", 10,
+                [this](const traj_utils::msg::TrajectorySwitchStatus& msg) { switchStatus(msg); });
+        }
 
         have_trigger_ = !flag_realworld_experiment_;
 
@@ -268,6 +303,9 @@ namespace ego_planner
             have_target_ = false;
             return;
         }
+        cancelSwitch();
+        ++goal_generation_;
+        goal_stability_started_ = false;
         bool success = false;
         success = planner_manager_->planGlobalTraj(odom_pos_, odom_vel_, Eigen::Vector3d::Zero(), next_wp,
                                                    Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero());
@@ -469,6 +507,13 @@ namespace ego_planner
                                  "Ignoring odometry with invalid world velocity");
             return;
         }
+        if (prediction_enabled_ && acceleration_prediction_ && have_odom_)
+        {
+            const auto estimate = estimateAcceleration(world_velocity, odom_vel_, odom_acc_,
+                (stamp - last_odom_stamp_).seconds(), planner_manager_->pp_.max_acc_);
+            acceleration_valid_ = estimate.has_value();
+            odom_acc_ = estimate.value_or(Eigen::Vector3d::Zero());
+        }
         odom_pos_ = position;
         odom_orient_ = orientation;
         odom_vel_ = world_velocity;
@@ -501,7 +546,7 @@ namespace ego_planner
         const double age = (node_->now() - last_odom_time_).seconds();
         // last_odom_time_ is recorded at callback receipt, so a sensor clock
         // lead cannot make a valid stream look stale or trigger a false stop.
-        return std::isfinite(age) && age <= odom_timeout_sec_;
+        return std::isfinite(age) && age >= 0.0 && age <= odom_timeout_sec_;
     }
 
     void EGOReplanFSM::BroadcastBsplineCallback(const std::shared_ptr<const traj_utils::msg::Bspline>& msg)
@@ -689,6 +734,7 @@ namespace ego_planner
         };
         int pre_s = int(exec_state_);
         exec_state_ = new_state;
+        if (new_state == EMERGENCY_STOP) cancelSwitch();
         cout << "[" + pos_call + "]: from " + state_str[pre_s] + " to " + state_str[int(new_state)] << endl;
     }
 
@@ -743,6 +789,9 @@ namespace ego_planner
                 goto force_return;
             }
         }
+
+        if (maintainSwitch() && exec_state_ != EMERGENCY_STOP)
+            goto force_return;
 
         switch (exec_state_)
         {
@@ -828,6 +877,15 @@ namespace ego_planner
             {
                 if (node_->now() < next_plan_attempt_)
                     break;
+                if (prediction_enabled_ && !replan_from_odom_ && planner_manager_->local_data_.traj_id_ > 0)
+                {
+                    if (!schedulePredictedReplan())
+                    {
+                        next_plan_attempt_ = node_->now() + rclcpp::Duration::from_seconds(replan_retry_interval_);
+                        changeFSMExecState(EXEC_TRAJ, "P2_NO_CANDIDATE_KEEP_ACTIVE");
+                    }
+                    break;
+                }
                 const bool success = replan_from_odom_ ? planFromGlobalTraj(1) : planFromCurrentTraj(1);
                 if (success)
                 {
@@ -873,10 +931,19 @@ namespace ego_planner
                         const double goal_error = (end_pt_ - odom_pos_).norm();
                         const double terminal_speed = odom_vel_.norm();
                         const double reference_error = (end_pt_ - pos).norm();
-                        if (reference_error <= goal_tolerance_ && goal_error <= goal_tolerance_ &&
-                            std::isfinite(terminal_speed) &&
-                            terminal_speed <= goal_speed_tolerance_)
+                        const bool inside_goal_tube = reference_error <= goal_tolerance_ &&
+                            goal_error <= goal_tolerance_ && std::isfinite(terminal_speed) &&
+                            terminal_speed <= goal_speed_tolerance_;
+                        if (inside_goal_tube)
                         {
+                            if (!goal_stability_started_)
+                            {
+                                goal_stability_started_ = true;
+                                goal_stable_since_ = time_now;
+                            }
+                            if (goal_stability_enabled_ &&
+                                (time_now - goal_stable_since_).seconds() < goal_stable_duration_)
+                                goto force_return;
                             have_target_ = false;
                             have_trigger_ = false;
 
@@ -890,6 +957,7 @@ namespace ego_planner
                             goto force_return;
                         }
 
+                        goal_stability_started_ = false;
                         // Give the controller time to settle at the final reference.
                         if (elapsed < info->duration_ + 0.7)
                             goto force_return;
@@ -1041,6 +1109,19 @@ namespace ego_planner
         start_acc_ = info->acceleration_traj_.evaluateDeBoorT(t_cur);
         const double position_lag = (predicted_pos - odom_pos_).norm();
         const double velocity_lag = (predicted_vel - odom_vel_).norm();
+        const double odom_age = (node_->now() - last_odom_time_).seconds();
+        RCLCPP_INFO(node_->get_logger(),
+            "EGO_REPLAN_EVENT active_traj_id=%d elapsed_ros_sec=%.6f odom_age_ros_sec=%.6f "
+            "map_generation=%llu map_age_ros_sec=%.6f measured_p=[%.3f,%.3f,%.3f] "
+            "measured_v=[%.3f,%.3f,%.3f] measured_a=[%.3f,%.3f,%.3f] "
+            "predicted_p=[%.3f,%.3f,%.3f] predicted_v=[%.3f,%.3f,%.3f] "
+            "position_lag_m=%.3f velocity_lag_mps=%.3f",
+            info->traj_id_, t_cur, odom_age,
+            static_cast<unsigned long long>(planner_manager_->grid_map_->generation()),
+            planner_manager_->grid_map_->cloudAgeSeconds(), odom_pos_.x(), odom_pos_.y(), odom_pos_.z(),
+            odom_vel_.x(), odom_vel_.y(), odom_vel_.z(), start_acc_.x(), start_acc_.y(), start_acc_.z(),
+            predicted_pos.x(), predicted_pos.y(), predicted_pos.z(), predicted_vel.x(), predicted_vel.y(),
+            predicted_vel.z(), position_lag, velocity_lag);
         if (position_lag > 0.25 || velocity_lag > 0.50)
         {
             RCLCPP_WARN(node_->get_logger(),
@@ -1145,6 +1226,28 @@ namespace ego_planner
                     changeFSMExecState(EMERGENCY_STOP, "SAFETY_COOLDOWN");
                     return;
                 }
+                const double collision_lookahead = t - t_cur;
+                if (pending_switch_)
+                {
+                    if (collision_lookahead > switch_lead_ + switch_lateness_)
+                    {
+                        // Keep the outstanding offer stable while the active
+                        // trajectory remains collision-free through its switch window.
+                        break;
+                    }
+                    // The old active spline is now unsafe before the pending
+                    // activation time; cancel and use the immediate safety path.
+                    cancelSwitch();
+                }
+                if (prediction_enabled_ && collision_lookahead > switch_lead_ + switch_lateness_ &&
+                    schedulePredictedReplan())
+                {
+                    RCLCPP_INFO(node_->get_logger(),
+                        "P2 collision-triggered candidate scheduled %.3f s before predicted occupancy",
+                        collision_lookahead);
+                    break;
+                }
+                cancelSwitch();
                 if (planFromCurrentTraj()) // Replace the unsafe trajectory only after validation succeeds.
                 {
                     next_plan_attempt_ = rclcpp::Time(0, 0, node_->get_clock()->get_clock_type());
@@ -1198,9 +1301,8 @@ namespace ego_planner
         return true;
     }
 
-    void EGOReplanFSM::publishLocalTrajectory()
+    traj_utils::msg::Bspline EGOReplanFSM::trajectoryMessage(LocalTrajData& trajectory) const
     {
-        auto& trajectory = planner_manager_->local_data_;
         traj_utils::msg::Bspline message;
         message.order = 3;
         message.start_time = trajectory.start_time_;
@@ -1216,12 +1318,252 @@ namespace ego_planner
         }
         const Eigen::VectorXd knots = trajectory.position_traj_.getKnot();
         message.knots.assign(knots.data(), knots.data() + knots.size());
-        bspline_pub_->publish(message);
-        visualization_->displayOptimalList(points, 0);
+        return message;
+    }
+
+    void EGOReplanFSM::switchStatus(const traj_utils::msg::TrajectorySwitchStatus& msg)
+    {
+        if (!pending_switch_ || msg.trajectory_id != pending_switch_->trajectory.traj_id_)
+            return;
+        if (msg.state == traj_utils::msg::TrajectorySwitchStatus::COMMITTED)
+        {
+            RCLCPP_INFO(node_->get_logger(), "P2 candidate committed; awaiting scheduled activation");
+        }
+        else if (msg.state == traj_utils::msg::TrajectorySwitchStatus::REJECTED)
+        {
+            RCLCPP_WARN(node_->get_logger(), "P2 candidate rejected id=%ld reason=%s",
+                        static_cast<long>(msg.trajectory_id), msg.reason.c_str());
+            pending_switch_.reset();
+            next_plan_attempt_ = node_->now() + rclcpp::Duration::from_seconds(replan_retry_interval_);
+            changeFSMExecState(EXEC_TRAJ, "P2_REJECTED_KEEP_ACTIVE");
+        }
+        else if (msg.state == traj_utils::msg::TrajectorySwitchStatus::READY)
+        {
+            if (pending_switch_->committed) return;
+            auto& old = planner_manager_->local_data_;
+            const double now_t = (node_->now() - old.start_time_).seconds();
+            const double end_t = now_t + switch_lead_ + switch_lateness_;
+            const auto future = predictState({odom_pos_, odom_vel_, odom_acc_}, last_odom_stamp_.nanoseconds(),
+                node_->now().nanoseconds(), pending_switch_->trajectory.start_time_.nanoseconds(),
+                prediction_age_, prediction_horizon_, acceleration_prediction_ && acceleration_valid_);
+            const bool state_valid = future && (future->p - odom_pos_).norm() <= switch_position_error_;
+            const bool goal_valid = goal_generation_ == pending_switch_->goal_generation;
+            const bool map_fresh = planner_manager_->grid_map_->cloudAgeSeconds() <= prediction_map_age_;
+            const bool old_window_safe = planner_manager_->collisionFreeWindow(old.position_traj_,
+                planner_manager_->pp_.max_vel_, std::clamp(now_t, 0.0, old.duration_),
+                std::clamp(end_t, 0.0, old.duration_));
+            const bool candidate_safe = planner_manager_->collisionFreeWindow(
+                pending_switch_->trajectory.position_traj_, planner_manager_->pp_.max_vel_,
+                0.0, pending_switch_->trajectory.duration_);
+            if (!state_valid || !goal_valid || !map_fresh || !old_window_safe || !candidate_safe)
+            {
+                RCLCPP_WARN(node_->get_logger(),
+                    "P2 candidate id=%ld failed precommit revalidation state=%d goal=%d map_fresh=%d "
+                    "old_window_safe=%d candidate_safe=%d cloud_age=%.3f",
+                    static_cast<long>(msg.trajectory_id), state_valid, goal_valid, map_fresh,
+                    old_window_safe, candidate_safe, planner_manager_->grid_map_->cloudAgeSeconds());
+                cancelSwitch();
+                next_plan_attempt_ = node_->now() + rclcpp::Duration::from_seconds(replan_retry_interval_);
+                changeFSMExecState(EXEC_TRAJ, "P2_REVALIDATION_KEEP_ACTIVE");
+                return;
+            }
+            pending_switch_->map_generation = planner_manager_->grid_map_->generation();
+            traj_utils::msg::TrajectorySwitch commit;
+            commit.action = traj_utils::msg::TrajectorySwitch::COMMIT;
+            commit.previous_id = old.traj_id_;
+            commit.trajectory.traj_id = pending_switch_->trajectory.traj_id_;
+            pending_switch_->ready = true;
+            pending_switch_->committed = true;
+            switch_pub_->publish(commit);
+            RCLCPP_INFO(node_->get_logger(), "P2 candidate COMMIT id=%ld start=%.9f map_generation=%llu",
+                static_cast<long>(commit.trajectory.traj_id), pending_switch_->trajectory.start_time_.seconds(),
+                static_cast<unsigned long long>(pending_switch_->map_generation));
+        }
+        else if (msg.state == traj_utils::msg::TrajectorySwitchStatus::DUE)
+        {
+            const auto now = node_->now();
+            const double lateness = (now - pending_switch_->trajectory.start_time_).seconds();
+            const auto predicted = predictState({odom_pos_, odom_vel_, odom_acc_}, last_odom_stamp_.nanoseconds(),
+                now.nanoseconds(), now.nanoseconds(), prediction_age_, prediction_horizon_, false);
+            const double candidate_t = std::clamp(lateness, 0.0, pending_switch_->trajectory.duration_);
+            const Eigen::Vector3d candidate_p = pending_switch_->trajectory.position_traj_.evaluateDeBoorT(candidate_t);
+            const Eigen::Vector3d candidate_v = pending_switch_->trajectory.velocity_traj_.evaluateDeBoorT(candidate_t);
+            const double candidate_ep = predicted ? (candidate_p - predicted->p).norm() :
+                std::numeric_limits<double>::infinity();
+            const double candidate_ev = predicted ? (candidate_v - predicted->v).norm() :
+                std::numeric_limits<double>::infinity();
+            const bool valid = lateness >= 0.0 && lateness <= switch_lateness_ && predicted && odometryFresh() &&
+                candidate_ep <= switch_position_error_ && candidate_ev <= switch_velocity_error_ &&
+                pending_switch_->committed && goal_generation_ == pending_switch_->goal_generation &&
+                planner_manager_->grid_map_->cloudAgeSeconds() <= prediction_map_age_ &&
+                planner_manager_->collisionFreeWindow(pending_switch_->trajectory.position_traj_,
+                    planner_manager_->pp_.max_vel_,
+                    std::clamp(lateness, 0.0, pending_switch_->trajectory.duration_),
+                    std::min(pending_switch_->trajectory.duration_, lateness + switch_lateness_)) &&
+                planner_manager_->grid_map_->isInMap(odom_pos_) &&
+                planner_manager_->grid_map_->getInflateOccupancy(odom_pos_) == 0;
+            if (!valid)
+            {
+                traj_utils::msg::TrajectorySwitch cancel;
+                cancel.action=traj_utils::msg::TrajectorySwitch::CANCEL;
+                cancel.previous_id=pending_switch_->previous_id;
+                cancel.trajectory.traj_id=pending_switch_->trajectory.traj_id_;
+                switch_pub_->publish(cancel);
+                pending_switch_.reset(); have_target_=false; flag_escape_emergency_=true;
+                changeFSMExecState(EMERGENCY_STOP, "P2_DUE_VALIDATION_FAILED");
+                publishHoldTrajectory();
+                return;
+            }
+            pending_switch_->map_generation = planner_manager_->grid_map_->generation();
+            traj_utils::msg::TrajectorySwitch activate;
+            activate.action=traj_utils::msg::TrajectorySwitch::ACTIVATE;
+            activate.previous_id=pending_switch_->previous_id;
+            activate.trajectory.traj_id=pending_switch_->trajectory.traj_id_;
+            switch_pub_->publish(activate);
+        }
+        else if (msg.state == traj_utils::msg::TrajectorySwitchStatus::ACTIVE)
+        {
+            auto candidate = std::move(pending_switch_->trajectory);
+            const auto now = node_->now();
+            const double elapsed = (now - candidate.start_time_).seconds();
+            const KinematicState measured{odom_pos_, odom_vel_, odom_acc_};
+            const auto predicted = predictState(measured, last_odom_stamp_.nanoseconds(), now.nanoseconds(),
+                now.nanoseconds(), prediction_age_, prediction_horizon_, false);
+            if (elapsed < -switch_lateness_ || elapsed > switch_lateness_ || !predicted ||
+                goal_generation_ != pending_switch_->goal_generation ||
+                planner_manager_->grid_map_->cloudAgeSeconds() > prediction_map_age_ ||
+                !planner_manager_->grid_map_->isInMap(odom_pos_) ||
+                planner_manager_->grid_map_->getInflateOccupancy(odom_pos_) != 0)
+            {
+                RCLCPP_ERROR(node_->get_logger(), "P2 active switch missed validation; latching controlled hold");
+                pending_switch_.reset();
+                have_target_ = false;
+                flag_escape_emergency_ = true;
+                changeFSMExecState(EMERGENCY_STOP, "P2_SWITCH_INVALID");
+                publishHoldTrajectory();
+                return;
+            }
+            const double candidate_t = std::clamp((now - candidate.start_time_).seconds(), 0.0, candidate.duration_);
+            const auto p0 = candidate.position_traj_.evaluateDeBoorT(candidate_t);
+            const auto v0 = candidate.velocity_traj_.evaluateDeBoorT(candidate_t);
+            const double ep = (p0 - predicted->p).norm();
+            const double ev = (v0 - predicted->v).norm();
+            if (ep > switch_position_error_ || ev > switch_velocity_error_)
+            {
+                RCLCPP_ERROR(node_->get_logger(), "P2 switch error exceeded: ep=%.3f ev=%.3f; holding", ep, ev);
+                pending_switch_.reset();
+                have_target_ = false;
+                flag_escape_emergency_ = true;
+                changeFSMExecState(EMERGENCY_STOP, "P2_SWITCH_ERROR");
+                publishHoldTrajectory();
+                return;
+            }
+            planner_manager_->local_data_ = std::move(candidate);
+            pending_switch_.reset();
+            changeFSMExecState(EXEC_TRAJ, "P2_SWITCH_ACTIVE");
+            RCLCPP_INFO(node_->get_logger(), "P2_SWITCH_ACTIVE traj_id=%d ep_m=%.6f ev_mps=%.6f",
+                        planner_manager_->local_data_.traj_id_, ep, ev);
+        }
+    }
+
+    void EGOReplanFSM::cancelSwitch()
+    {
+        if (!pending_switch_ || !switch_pub_) return;
+        traj_utils::msg::TrajectorySwitch cancel;
+        cancel.action = traj_utils::msg::TrajectorySwitch::CANCEL;
+        cancel.previous_id = planner_manager_->local_data_.traj_id_;
+        cancel.trajectory.traj_id = pending_switch_->trajectory.traj_id_;
+        switch_pub_->publish(cancel);
+        pending_switch_.reset();
+    }
+
+    bool EGOReplanFSM::maintainSwitch()
+    {
+        if (!pending_switch_) return false;
+        if (pending_switch_->committed) return true;
+        if (pending_switch_->cancelled || node_->now() > pending_switch_->trajectory.start_time_ -
+            rclcpp::Duration::from_seconds(switch_lateness_))
+        {
+            cancelSwitch();
+            changeFSMExecState(EXEC_TRAJ, "P2_DEADLINE_MISS_KEEP_ACTIVE");
+            next_plan_attempt_ = node_->now() + rclcpp::Duration::from_seconds(replan_retry_interval_);
+        }
+        return false;
+    }
+
+    bool EGOReplanFSM::schedulePredictedReplan()
+    {
+        if (!switch_pub_ || pending_switch_ || !odometryFresh()) return false;
+        const auto snapshot_pos = odom_pos_;
+        const auto snapshot_vel = odom_vel_;
+        const auto snapshot_acc = odom_acc_;
+        const auto odom_stamp = last_odom_stamp_;
+        const auto map_generation = planner_manager_->grid_map_->generation();
+        const auto goal_generation = goal_generation_;
+        auto active_snapshot = planner_manager_->local_data_;
+        const auto previous_id = active_snapshot.traj_id_;
+        if (planner_manager_->grid_map_->cloudAgeSeconds() > prediction_map_age_) return false;
+        const auto begin = std::chrono::steady_clock::now();
+        const auto plan_start_ros = node_->now();
+        const auto switch_time = plan_start_ros + rclcpp::Duration::from_seconds(switch_lead_);
+        auto predicted = predictState({snapshot_pos, snapshot_vel, snapshot_acc}, odom_stamp.nanoseconds(),
+            node_->now().nanoseconds(), switch_time.nanoseconds(), prediction_age_, prediction_horizon_,
+            acceleration_prediction_ && acceleration_valid_);
+        if (!predicted) return false;
+        const Eigen::Vector3d old_acc = active_snapshot.acceleration_traj_.evaluateDeBoorT(
+            std::clamp((switch_time - active_snapshot.start_time_).seconds(),
+                       0.0, active_snapshot.duration_));
+        if (!planner_manager_->reboundReplan(predicted->p, predicted->v, old_acc, local_target_pt_,
+                                              local_target_vel_, false, false))
+            return false;
+        const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+        const double planning_ros_sec = (node_->now() - plan_start_ros).seconds();
+        if (!std::isfinite(planning_ros_sec) || planning_ros_sec < 0.0 ||
+            planning_ros_sec > switch_lead_ - switch_lateness_ ||
+            map_generation != planner_manager_->grid_map_->generation() ||
+            goal_generation != goal_generation_ || planner_manager_->local_data_.traj_id_ <= previous_id ||
+            !odometryFresh())
+        {
+            RCLCPP_WARN(node_->get_logger(), "P2 plan over deadline or snapshot stale; preserve active trajectory");
+            planner_manager_->local_data_ = active_snapshot;
+            return false;
+        }
+        auto candidate = planner_manager_->local_data_;
+        candidate.start_time_ = switch_time;
+        if (!planner_manager_->collisionFreeWindow(candidate.position_traj_, planner_manager_->pp_.max_vel_,
+                                                    0.0, std::min(candidate.duration_, switch_lead_)) ||
+            planner_manager_->grid_map_->cloudAgeSeconds() > prediction_map_age_)
+        {
+            planner_manager_->local_data_ = active_snapshot;
+            return false;
+        }
+        pending_switch_ = PendingSwitch{candidate, previous_id, map_generation, goal_generation, false, false, false};
+        planner_manager_->local_data_ = active_snapshot;
+        traj_utils::msg::TrajectorySwitch offer;
+        offer.action = traj_utils::msg::TrajectorySwitch::OFFER;
+        offer.previous_id = previous_id;
+        offer.trajectory = trajectoryMessage(candidate);
+        switch_pub_->publish(offer);
+        changeFSMExecState(EXEC_TRAJ, "P2_OFFER");
+        RCLCPP_INFO(node_->get_logger(),
+            "P2_OFFER old_id=%d candidate_id=%d odom_stamp=%.9f plan_start_ros=%.9f plan_finish_ros=%.9f "
+            "planning_ros_sec=%.6f planning_steady_ms=%.3f switch_ros=%.9f",
+            previous_id, candidate.traj_id_, odom_stamp.seconds(), plan_start_ros.seconds(), node_->now().seconds(),
+            planning_ros_sec, elapsed * 1000.0, switch_time.seconds());
+        return true;
+    }
+
+    void EGOReplanFSM::publishLocalTrajectory()
+    {
+        cancelSwitch();
+        auto& trajectory = planner_manager_->local_data_;
+        bspline_pub_->publish(trajectoryMessage(trajectory));
+        visualization_->displayOptimalList(trajectory.position_traj_.getControlPoint(), 0);
     }
 
     void EGOReplanFSM::publishHoldTrajectory()
     {
+        cancelSwitch();
         if (!have_odom_ || !odom_pos_.allFinite()) {
             return;
         }
@@ -1308,6 +1650,7 @@ namespace ego_planner
 
     bool EGOReplanFSM::callEmergencyStop(Eigen::Vector3d stop_pos)
     {
+        cancelSwitch();
         if (emergency_pub_)
         {
             emergency_pub_->publish(std_msgs::msg::Empty{});

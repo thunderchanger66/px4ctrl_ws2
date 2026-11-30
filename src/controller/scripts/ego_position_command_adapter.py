@@ -8,6 +8,7 @@ from nav_msgs.msg import Odometry
 from px4_msgs.msg import VehicleLocalPosition
 from quadrotor_msgs.msg import PositionCommand
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
 
@@ -44,6 +45,7 @@ class EgoPositionCommandAdapter(Node):
         self.last_reset_counters = None
         self.last_px4_stamp = 0
         self.last_command_stamp_ns = 0
+        self.last_logged_trajectory_id = None
         self.last_reference_acceleration = None
         self.last_reference_acceleration_stamp_ns = None
         self.last_raw_reference_acceleration = None
@@ -271,6 +273,17 @@ class EgoPositionCommandAdapter(Node):
             float(v) for v in acceleration)
         out.yaw = float(yaw)
         out.yaw_rate = float(yaw_rate)
+        if msg.trajectory_id != self.last_logged_trajectory_id:
+            self.get_logger().info(
+                f'EGO_ADAPTER_EVENT traj_id={msg.trajectory_id} stamp_ns={stamp_ns} '
+                f'frame={msg.header.frame_id}->{out.header.frame_id} '
+                f'lidar_to_ned_translation={tuple(round(v, 4) for v in self.translation)} '
+                f'position_ned={tuple(round(v, 4) for v in position)} '
+                f'velocity_ned={tuple(round(v, 4) for v in velocity)} '
+                f'acceleration_raw_ned={tuple(round(v, 4) for v in raw_acceleration)} '
+                f'acceleration_applied_ned={tuple(round(v, 4) for v in acceleration)} '
+                f'preview_sec={preview_sec:.3f} yaw_ned={yaw:.4f} yaw_rate_ned={yaw_rate:.4f}')
+            self.last_logged_trajectory_id = msg.trajectory_id
         self.publisher.publish(out)
         self.last_command_stamp_ns = stamp_ns
         self.publish_status('publishing_px4_local_ned_reference')
@@ -286,6 +299,13 @@ def main(args=None):
     node = EgoPositionCommandAdapter()
     try:
         rclpy.spin(node)
+    except ExternalShutdownException:
+        pass
+    except KeyboardInterrupt:
+        pass
+    except Exception:
+        if rclpy.ok():
+            raise
     finally:
         node.destroy_node()
         rclpy.try_shutdown()

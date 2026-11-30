@@ -235,7 +235,12 @@ void GridMap::cloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr&
     if (!md_.lidar_pos_.allFinite())
         return;
 
-    const double now_sec = node_->now().seconds();
+    const rclcpp::Time cloud_received = node_->now();
+    const double now_sec = cloud_received.seconds();
+    if (!std::isfinite(now_sec) || now_sec <= 0.0)
+        return;
+    last_cloud_update_ns_ = cloud_received.nanoseconds();
+    ++map_generation_;
     Eigen::Vector3i min_idx, max_idx;
     posToIndex(md_.lidar_pos_ - mp_.local_update_range_, min_idx);
     posToIndex(md_.lidar_pos_ + mp_.local_update_range_, max_idx);
@@ -420,6 +425,14 @@ void GridMap::publishMapInflate(bool all_info)
 }
 
 bool GridMap::odomValid() { return md_.has_odom_; }
+
+double GridMap::cloudAgeSeconds() const
+{
+    if (!node_ || last_cloud_update_ns_ <= 0)
+        return std::numeric_limits<double>::infinity();
+    const double age = static_cast<double>(node_->now().nanoseconds() - last_cloud_update_ns_) * 1e-9;
+    return std::isfinite(age) ? std::max(0.0, age) : std::numeric_limits<double>::infinity();
+}
 
 Eigen::Vector3d GridMap::getOrigin() { return mp_.map_origin_; }
 

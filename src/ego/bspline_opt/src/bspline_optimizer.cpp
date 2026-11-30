@@ -29,9 +29,6 @@ namespace ego_planner
 
         node->declare_parameter("optimization/dist0", -1.0);
         node->declare_parameter("optimization/swarm_clearance", -1.0);
-        node->declare_parameter("optimization/max_vel", -1.0);
-        node->declare_parameter("optimization/max_acc", -1.0);
-        node->declare_parameter("optimization/max_jerk", node->get_parameter("manager/max_jerk").as_double());
 
         node->declare_parameter("optimization/order", 3);
 
@@ -42,9 +39,6 @@ namespace ego_planner
 
         node->get_parameter("optimization/dist0", dist0_);
         node->get_parameter("optimization/swarm_clearance", swarm_clearance_);
-        node->get_parameter("optimization/max_vel", max_vel_);
-        node->get_parameter("optimization/max_acc", max_acc_);
-        node->get_parameter("optimization/max_jerk", max_jerk_);
 
         node->get_parameter("optimization/order", order_);
     }
@@ -1113,28 +1107,16 @@ namespace ego_planner
     void BsplineOptimizer::calcFeasibilityCost(const Eigen::MatrixXd& q, double& cost,
                                                Eigen::MatrixXd& gradient)
     {
-        cost = 0.0;
-        const double inv_dt = 1.0 / bspline_interval_;
-        const auto penalize = [&](const auto& coefficients, double derivative_scale,
-                                  double limit, double weight) {
-            const Eigen::Index count = coefficients.size();
-            for (Eigen::Index i = 0; i + count <= q.cols(); ++i)
-            {
-                const Eigen::Vector3d derivative = derivative_scale * q.middleCols(i, count) * coefficients;
-                const double magnitude = derivative.norm();
-                if (magnitude <= limit)
-                    continue;
-                const double excess = magnitude - limit;
-                cost += weight * excess * excess;
-                const Eigen::Vector3d slope =
-                    (2.0 * weight * excess * derivative_scale / magnitude) * derivative;
-                gradient.middleCols(i, count) += slope * coefficients.transpose();
-            }
-        };
-        penalize(Eigen::Vector2d(-1.0, 1.0), inv_dt, max_vel_, 1.0);
-        penalize(Eigen::Vector3d(1.0, -2.0, 1.0), inv_dt * inv_dt, max_acc_, 1.0);
-        penalize(Eigen::Vector4d(-1.0, 3.0, -3.0, 1.0), inv_dt * inv_dt * inv_dt,
-                 max_jerk_, bspline_interval_ * bspline_interval_);
+        const auto result=evaluateDerivativePenalty(q,bspline_interval_,feasibility_limits_);
+        if (!result.valid)
+        {
+            // Invalid states are kept out of the optimizer; a finite large cost
+            // avoids injecting NaN into L-BFGS while the final validator rejects.
+            cost=std::numeric_limits<double>::max()/1e100;
+            return;
+        }
+        cost=result.cost;
+        gradient+=result.gradient;
     }
 
     /*                    上面七个都是计算损失的函数           */

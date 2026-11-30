@@ -4,6 +4,10 @@
 #include <Eigen/Eigen>
 #include <Eigen/StdVector>
 #include <iostream>
+#include <cstdint>
+#include <limits>
+#include <cstdint>
+#include <limits>
 #include <nav_msgs/msg/odometry.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -114,6 +118,9 @@ public:
     void publishMapInflate(bool all_info = false);
 
     bool odomValid();
+    uint64_t generation() const { return map_generation_; }
+    double cloudAgeSeconds() const;
+    const std::string& frameId() const { return mp_.frame_id_; }
     void getRegion(Eigen::Vector3d& ori, Eigen::Vector3d& size);
     inline double getResolution() const;
     Eigen::Vector3d getOrigin();
@@ -126,6 +133,8 @@ public:
 private:
     MappingParameters mp_;
     MappingData md_;
+    uint64_t map_generation_{0};
+    int64_t last_cloud_update_ns_{0};
 
     void cloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr& cloud);
     void odomCallback(const nav_msgs::msg::Odometry::SharedPtr odom);

@@ -4,6 +4,7 @@
 #include <Eigen/Eigen>
 #include <path_searching/dyn_a_star.h>
 #include <bspline_opt/uniform_bspline.h>
+#include <bspline_opt/quadrotor_feasibility.h>
 #include <plan_env/grid_map.h>
 #include <rclcpp/rclcpp.hpp>
 #include "bspline_opt/lbfgs.hpp"
@@ -89,6 +90,7 @@ namespace ego_planner
 
         /* main API */
         void setEnvironment(const GridMap::Ptr& map);
+        void setFeasibilityLimits(const FeasibilityLimits& limits) { feasibility_limits_ = limits; }
         void setParam(rclcpp::Node::SharedPtr node);
         Eigen::MatrixXd BsplineOptimizeTraj(const Eigen::MatrixXd& points, const double& ts,
                                             const int& cost_function, int max_num_id, int max_time_id);
@@ -162,7 +164,7 @@ namespace ego_planner
         int a;
         //
         double dist0_, swarm_clearance_; // safe distance
-        double max_vel_, max_acc_, max_jerk_; // dynamic limits
+        FeasibilityLimits feasibility_limits_;
 
         int variable_num_; // optimization variables
         int iter_num_; // iteration of the solver

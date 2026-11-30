@@ -8,6 +8,7 @@ import time
 import rclpy
 from px4_msgs.msg import EstimatorStatusFlags, VehicleLocalPosition
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
 
@@ -137,7 +138,14 @@ def main(args=None):
     deadline = time.monotonic() + options.wait_timeout
     try:
         while rclpy.ok() and time.monotonic() < deadline:
-            rclpy.spin_once(node, timeout_sec=0.1)
+            try:
+                rclpy.spin_once(node, timeout_sec=0.1)
+            except ExternalShutdownException:
+                return 0
+            except Exception:
+                if not rclpy.ok():
+                    return 0
+                raise
             if node.stable_since is not None and time.monotonic() - node.stable_since >= 0.8:
                 print(f'PX4Ctrl takeoff complete: climbed {options.altitude:g} m and settled.')
                 return 0

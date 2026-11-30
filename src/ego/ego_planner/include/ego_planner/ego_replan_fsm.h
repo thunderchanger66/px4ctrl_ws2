@@ -12,6 +12,9 @@
 #include "bspline_opt/bspline_optimizer.h"
 #include "plan_env/grid_map.h"
 #include "traj_utils/msg/bspline.hpp"
+#include "traj_utils/msg/trajectory_switch.hpp"
+#include "traj_utils/msg/trajectory_switch_status.hpp"
+#include "ego_planner/replan_prediction.h"
 #include "traj_utils/msg/multi_bsplines.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "traj_utils/msg/data_disp.hpp"
@@ -53,7 +56,10 @@ namespace ego_planner
 
         /* parameters */
         int target_type_; // 1 mannual select, 2 hard code
-        double no_replan_thresh_, replan_thresh_, goal_tolerance_, goal_speed_tolerance_;
+        double no_replan_thresh_, replan_thresh_, goal_tolerance_, goal_speed_tolerance_, goal_stable_duration_;
+        bool goal_stability_enabled_{false};
+        rclcpp::Time goal_stable_since_;
+        bool goal_stability_started_{false};
         double replan_retry_interval_{0.25};
         double odom_timeout_sec_{0.5};
         double odom_max_speed_mps_{5.0};
@@ -68,6 +74,26 @@ namespace ego_planner
         bool wait_for_stable_px4_{false};
         bool px4_stable_seen_{false};
         std::shared_ptr<const geometry_msgs::msg::PoseStamped> pending_waypoint_;
+
+        struct PendingSwitch
+        {
+            LocalTrajData trajectory;
+            int previous_id;
+            uint64_t map_generation, goal_generation;
+            bool ready{false}, committed{false}, cancelled{false};
+        };
+        std::optional<PendingSwitch> pending_switch_;
+        bool prediction_enabled_{false}, acceleration_prediction_{false}, acceleration_valid_{false};
+        double switch_lead_, switch_lateness_, prediction_age_, prediction_horizon_, prediction_map_age_;
+        double switch_position_error_, switch_velocity_error_;
+        uint64_t goal_generation_{0};
+        rclcpp::Publisher<traj_utils::msg::TrajectorySwitch>::SharedPtr switch_pub_;
+        rclcpp::Subscription<traj_utils::msg::TrajectorySwitchStatus>::SharedPtr switch_status_sub_;
+        bool schedulePredictedReplan();
+        bool maintainSwitch();
+        void cancelSwitch();
+        void switchStatus(const traj_utils::msg::TrajectorySwitchStatus& msg);
+        traj_utils::msg::Bspline trajectoryMessage(LocalTrajData& trajectory) const;
 
         /* planning data */
         bool have_trigger_, have_target_, have_odom_, have_new_target_, have_recv_pre_agent_;

@@ -29,6 +29,8 @@ find_package(PCL REQUIRED)
 
 rosidl_generate_interfaces(traj_utils
         "msg/Bspline.msg"
+        "msg/TrajectorySwitch.msg"
+        "msg/TrajectorySwitchStatus.msg"
         "msg/DataDisp.msg"
         "msg/MultiBsplines.msg"
         DEPENDENCIES ${dependencies}

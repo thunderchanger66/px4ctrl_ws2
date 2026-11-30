@@ -1,0 +1,5 @@
+candidate_id,case,event,odom_stamp_ros_sec,old_id,planning_ros_sec,planning_steady_ms,position_error_m,source_log,switch_ros_sec,trajectory_id,velocity_error_mps
+2,b3_p2_failed_revalidation_candidate,offer,16.101474998,1,0.057,1.473,,/home/thunder/GRA_1/px4ctrl_ws2/test/experiments/2026-11-30_ego_codex/raw_logs/b3_p2_failed_revalidation_candidate/bringup.log,16.102,,
+2,b3_p2_precommit_failure_before_race_fix,offer,16.600235,1,0.0,0.551,,/home/thunder/GRA_1/px4ctrl_ws2/test/experiments/2026-11-30_ego_codex/raw_logs/b3_p2_precommit_failure_before_race_fix/bringup.log,16.85,,
+2,b3_p2_sitl_handover,offer,16.001660003,1,0.001,0.984,,/home/thunder/GRA_1/px4ctrl_ws2/test/experiments/2026-11-30_ego_codex/raw_logs/b3_p2_sitl_handover/bringup.log,16.25,,
+,b3_p2_sitl_handover,active,,,,,0.040327,/home/thunder/GRA_1/px4ctrl_ws2/test/experiments/2026-11-30_ego_codex/raw_logs/b3_p2_sitl_handover/bringup.log,,2,0.285126

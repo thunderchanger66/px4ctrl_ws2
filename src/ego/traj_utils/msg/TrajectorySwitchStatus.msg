@@ -1,0 +1,9 @@
+uint8 READY=0
+uint8 ACTIVE=1
+uint8 REJECTED=2
+uint8 COMMITTED=3
+uint8 DUE=4
+uint8 state
+int64 trajectory_id
+builtin_interfaces/Time stamp
+string reason

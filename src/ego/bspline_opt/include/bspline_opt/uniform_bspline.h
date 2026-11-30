@@ -2,6 +2,7 @@
 #define UNIFORM_BSPLINE_H_
 
 #include <Eigen/Eigen>
+#include <bspline_opt/quadrotor_feasibility.h>
 #include <iostream>
 
 using namespace std;
@@ -26,6 +27,7 @@ namespace ego_planner
         Eigen::MatrixXd getDerivativeControlPoints();
 
         double limit_vel_, limit_acc_, limit_jerk_, limit_ratio_, feasibility_tolerance_;
+        FeasibilityLimits feasibility_limits_;
         // physical limits and time adjustment ratio
 
     public:
@@ -68,6 +70,8 @@ namespace ego_planner
 
         void setPhysicalLimits(const double& vel, const double& acc, const double& jerk,
                                const double& tolerance);
+        bool scaleTimeUniform(double ratio);
+        void setFeasibilityLimits(const FeasibilityLimits& limits) { feasibility_limits_ = limits; }
         bool checkFeasibility(double& ratio, bool show = false);
 
         /* for performance evaluation */

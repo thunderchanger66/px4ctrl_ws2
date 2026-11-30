@@ -1,3 +1,5 @@
+import os
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
@@ -5,6 +7,7 @@ from launch_ros.actions import Node
 
 def generate_launch_description():
     use_sim_time = LaunchConfiguration("use_sim_time", default="false")
+    feasibility_profile = LaunchConfiguration("feasibility_profile")
     planning_frame = LaunchConfiguration("planning_frame", default="world")
     wait_for_stable_px4 = LaunchConfiguration('wait_for_stable_px4', default='false')
     # LaunchConfigurations
@@ -23,6 +26,19 @@ def generate_launch_description():
     collision_clearance = LaunchConfiguration('collision_clearance', default=0.65)
     min_flight_height = LaunchConfiguration('min_flight_height', default=0.25)
     goal_tolerance = LaunchConfiguration('goal_tolerance', default=0.20)
+    goal_stability_enabled = LaunchConfiguration('goal_stability_enabled', default='false')
+    goal_stable_duration_sec = LaunchConfiguration('goal_stable_duration_sec', default='0.40')
+    p2 = {name: LaunchConfiguration(name) for name in (
+        'replan/prediction_enabled', 'replan/prediction_model', 'replan/switch_lead_sec',
+        'replan/max_switch_lateness_sec', 'replan/max_state_age_sec',
+        'replan/max_prediction_sec', 'replan/max_map_age_sec',
+        'replan/max_switch_position_error', 'replan/max_switch_velocity_error')}
+    p2_defaults = {
+        'replan/prediction_enabled': 'false', 'replan/prediction_model': 'cv',
+        'replan/switch_lead_sec': '0.20', 'replan/max_switch_lateness_sec': '0.04',
+        'replan/max_state_age_sec': '0.30', 'replan/max_prediction_sec': '0.45',
+        'replan/max_map_age_sec': '0.50', 'replan/max_switch_position_error': '0.20',
+        'replan/max_switch_velocity_error': '0.40'}
     
     point_num = LaunchConfiguration('point_num', default=1)
     point0_x = LaunchConfiguration('point0_x', default=0.0)
@@ -102,6 +118,8 @@ def generate_launch_description():
             # ('odom_world', ['drone_', drone_id, '_', odometry_topic]),
             ('odom_world', [odometry_topic]),
             ('planning/bspline', ['drone_', drone_id, '_planning/bspline']),
+            ('planning/switch', ['drone_', drone_id, '_planning/switch']),
+            ('planning/switch_status', ['drone_', drone_id, '_planning/switch_status']),
             ('planning/data_display', ['drone_', drone_id, '_planning/data_display']),
             ('planning/broadcast_bspline_from_planner', '/broadcast_bspline'),
             ('planning/broadcast_bspline_to_planner', '/broadcast_bspline'),
@@ -119,12 +137,16 @@ def generate_launch_description():
         parameters=[
             {"use_sim_time": use_sim_time},
             {"planning_frame": planning_frame},
+            feasibility_profile,
             {'fsm/wait_for_stable_px4': wait_for_stable_px4},
             {'fsm/flight_type': flight_type},
+            *[{key: value} for key, value in p2.items()],
             {'fsm/thresh_replan_time': 1.0},
             {'fsm/thresh_no_replan_meter': 1.0},
             {'fsm/goal_tolerance_m': goal_tolerance},
             {'fsm/goal_speed_tolerance_mps': 0.20},
+            {'fsm/goal_stability_enabled': goal_stability_enabled},
+            {'fsm/goal_stable_duration_sec': goal_stable_duration_sec},
             {'fsm/replan_retry_interval': 0.25},
             {'fsm/planning_horizon': planning_horizon},
             {'fsm/planning_horizen_time': 3.0},
@@ -193,9 +215,6 @@ def generate_launch_description():
             {'optimization/lambda_fitness': 1.0},
             {'optimization/dist0': collision_clearance},
             {'optimization/swarm_clearance': collision_clearance},
-            {'optimization/max_vel': max_vel},
-            {'optimization/max_acc': max_acc},
-            {'optimization/max_jerk': max_jerk},
 
             # B-Spline parameters
             {'bspline/limit_vel': max_vel},
@@ -248,10 +267,18 @@ def generate_launch_description():
 
     # Add Node
     ld.add_action(DeclareLaunchArgument("use_sim_time", default_value="false"))
+    ld.add_action(DeclareLaunchArgument(
+        "feasibility_profile",
+        default_value=os.path.join(get_package_share_directory('ego_planner'), 'config', 'legacy_norm.yaml'),
+        description="Feasibility profile YAML: legacy_norm or quadrotor_sitl"))
     ld.add_action(DeclareLaunchArgument("planning_frame", default_value="world"))
     ld.add_action(DeclareLaunchArgument(
         'wait_for_stable_px4', default_value=wait_for_stable_px4,
         description='Queue manual EGO goals until px4ctrl reports stable tracking'))
+    for name, default in p2_defaults.items():
+        ld.add_action(DeclareLaunchArgument(name, default_value=default))
+    ld.add_action(DeclareLaunchArgument('goal_stability_enabled', default_value='false'))
+    ld.add_action(DeclareLaunchArgument('goal_stable_duration_sec', default_value='0.40'))
     ld.add_action(ego_planner_node)
 
     return ld

@@ -1,0 +1,43 @@
+[
+  {
+    "case": "b3_p2_failed_revalidation_candidate",
+    "event": "offer",
+    "old_id": 1,
+    "candidate_id": 2,
+    "odom_stamp_ros_sec": 16.101474998,
+    "planning_ros_sec": 0.057,
+    "planning_steady_ms": 1.473,
+    "switch_ros_sec": 16.102,
+    "source_log": "/home/thunder/GRA_1/px4ctrl_ws2/test/experiments/2026-11-30_ego_codex/raw_logs/b3_p2_failed_revalidation_candidate/bringup.log"
+  },
+  {
+    "case": "b3_p2_precommit_failure_before_race_fix",
+    "event": "offer",
+    "old_id": 1,
+    "candidate_id": 2,
+    "odom_stamp_ros_sec": 16.600235,
+    "planning_ros_sec": 0.0,
+    "planning_steady_ms": 0.551,
+    "switch_ros_sec": 16.85,
+    "source_log": "/home/thunder/GRA_1/px4ctrl_ws2/test/experiments/2026-11-30_ego_codex/raw_logs/b3_p2_precommit_failure_before_race_fix/bringup.log"
+  },
+  {
+    "case": "b3_p2_sitl_handover",
+    "event": "offer",
+    "old_id": 1,
+    "candidate_id": 2,
+    "odom_stamp_ros_sec": 16.001660003,
+    "planning_ros_sec": 0.001,
+    "planning_steady_ms": 0.984,
+    "switch_ros_sec": 16.25,
+    "source_log": "/home/thunder/GRA_1/px4ctrl_ws2/test/experiments/2026-11-30_ego_codex/raw_logs/b3_p2_sitl_handover/bringup.log"
+  },
+  {
+    "case": "b3_p2_sitl_handover",
+    "event": "active",
+    "trajectory_id": 2,
+    "position_error_m": 0.040327,
+    "velocity_error_mps": 0.285126,
+    "source_log": "/home/thunder/GRA_1/px4ctrl_ws2/test/experiments/2026-11-30_ego_codex/raw_logs/b3_p2_sitl_handover/bringup.log"
+  }
+]

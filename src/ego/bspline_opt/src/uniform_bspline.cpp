@@ -135,37 +135,68 @@ namespace ego_planner
         limit_jerk_ = jerk;
         limit_ratio_ = 1.1;
         feasibility_tolerance_ = tolerance;
+        feasibility_limits_.mode = FeasibilityMode::legacy_norm;
+        feasibility_limits_.legacy_velocity_max = vel;
+        feasibility_limits_.legacy_acceleration_max = acc;
+        feasibility_limits_.legacy_jerk_max = jerk;
+        feasibility_limits_.feasibility_tolerance = tolerance;
+    }
+
+    bool UniformBspline::scaleTimeUniform(double ratio)
+    {
+        if (!std::isfinite(ratio) || ratio < 1.0 || p_ < 0 || p_ >= u_.size() ||
+            u_.size() != control_points_.cols() + p_ + 1 || !u_.allFinite())
+            return false;
+        if (ratio == 1.0)
+            return true;
+        const double origin = u_(p_);
+        const double duration = getTimeSum();
+        if (!std::isfinite(duration) || duration <= 0.0)
+            return false;
+        Eigen::VectorXd scaled = u_;
+        for (Eigen::Index i = 0; i < scaled.size(); ++i)
+            scaled(i) = origin + ratio * (scaled(i) - origin);
+        if (!scaled.allFinite() || scaled(m_ - p_) - scaled(p_) <= duration)
+            return false;
+        const double scaled_interval=interval_*ratio;
+        if (!std::isfinite(scaled_interval) || scaled_interval<=0.0)
+            return false;
+        u_ = std::move(scaled);
+        interval_ = scaled_interval;
+        return true;
     }
 
     bool UniformBspline::checkFeasibility(double& ratio, bool show)
     {
         ratio = std::numeric_limits<double>::infinity();
-        if (p_ != 3 || control_points_.cols() <= p_ || !control_points_.allFinite() ||
-            !u_.allFinite() || !(limit_vel_ > 0 && limit_acc_ > 0 && limit_jerk_ > 0))
-            return false;
-        for (Eigen::Index i = 1; i < u_.size(); ++i)
-            if (u_(i) <= u_(i - 1))
+        const auto valid_knots = [&]() {
+            if (p_ != 3 || control_points_.rows() != 3 || control_points_.cols() <= p_ ||
+                u_.size() != control_points_.cols() + p_ + 1 || !control_points_.allFinite() ||
+                !u_.allFinite())
                 return false;
-
-        const auto velocity = getDerivative();
-        auto acceleration = getDerivative().getDerivative();
-        const auto max_norm = [](const Eigen::MatrixXd& points) {
-            return points.allFinite() ? points.colwise().norm().maxCoeff() :
-                std::numeric_limits<double>::infinity();
+            for (Eigen::Index i=1; i<u_.size(); ++i)
+                if (u_(i) < u_(i-1)) return false;
+            // A derivative exists only when every span used by the recursive
+            // derivative construction has positive width; bounded knot repeats
+            // elsewhere are valid for nonuniform cubic B-splines.
+            for (Eigen::Index i=0; i<control_points_.cols()-1; ++i)
+                if (u_(i+p_+1)-u_(i+1) <= 1e-12) return false;
+            double begin=0.0,end=0.0;
+            return getTimeSpan(begin,end) && std::isfinite(begin) && std::isfinite(end) && end>begin;
         };
-        const double speed = max_norm(velocity.control_points_);
-        const double accel = max_norm(acceleration.control_points_);
-        const double jerk = max_norm(acceleration.getDerivative().control_points_);
-        ratio = std::max({1.0, speed / limit_vel_, std::sqrt(accel / limit_acc_),
-                          std::cbrt(jerk / limit_jerk_)});
-        const double margin = 1.0 + feasibility_tolerance_;
-        const bool feasible = std::isfinite(ratio) && speed <= limit_vel_ * margin + 1e-4 &&
-            accel <= limit_acc_ * margin + 1e-4 && jerk <= limit_jerk_ * margin + 1e-4;
-        if (show && !feasible)
-            std::cout << "Spline derivative bounds (value / limit): speed " << speed << " / " << limit_vel_
-                      << ", acceleration " << accel << " / " << limit_acc_
-                      << ", jerk " << jerk << " / " << limit_jerk_ << std::endl;
-        return feasible;
+        if (!valid_knots()) return false;
+        auto velocity = getDerivative();
+        auto acceleration = velocity.getDerivative();
+        auto jerk = acceleration.getDerivative();
+        const auto report = validateDerivativeControlPoints(
+            velocity.getControlPoint(),acceleration.getControlPoint(),jerk.getControlPoint(),
+            feasibility_limits_);
+        ratio = report.required_time_scale;
+        if (show && (!report.valid || !report.feasible))
+            std::cout << "Spline feasibility: valid=" << report.valid << " max normalized violation="
+                      << report.max_normalized_violation << " worst=" << report.worst_constraint
+                      << " control point=" << report.offending_control_point << std::endl;
+        return report.valid && report.feasible;
     }
 
     bool UniformBspline::parameterizeToBspline(const double& ts,
