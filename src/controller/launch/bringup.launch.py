@@ -78,8 +78,10 @@ def generate_launch_description():
              parameters=[{**shared_time, 'planning_frame': ego['planning_frame'],
                  'traj_server/time_forward': 1.0, 'traj_server/initial_yaw': 0.0,
                  'replan/max_switch_lateness_sec': ego['replan/max_switch_lateness_sec']}]),
+        # The SITL MID-360 plugin aligns sensor output axes with base_link.
+        # Keep the physical offset from the sensor origin to the chassis.
         Node(package='tf2_ros', executable='static_transform_publisher', name='mid360_body_to_base_link',
-             arguments=['--z', '-0.08', '--yaw', str(math.pi), '--frame-id', 'body', '--child-frame-id', 'base_link'],
+             arguments=['--z', '-0.08', '--frame-id', 'body', '--child-frame-id', 'base_link'],
              parameters=[shared_time]),
         Node(package='tf2_ros', executable='static_transform_publisher', name='mid360_body_to_livox_frame',
              arguments=['--frame-id', 'body', '--child-frame-id', 'livox_frame'], parameters=[shared_time]),
