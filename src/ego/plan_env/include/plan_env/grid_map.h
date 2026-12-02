@@ -6,8 +6,6 @@
 #include <iostream>
 #include <cstdint>
 #include <limits>
-#include <cstdint>
-#include <limits>
 #include <nav_msgs/msg/odometry.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -120,6 +118,8 @@ public:
     bool odomValid();
     uint64_t generation() const { return map_generation_; }
     double cloudAgeSeconds() const;
+    bool inflatedBoxFree(const Eigen::Vector3d& lower, const Eigen::Vector3d& upper,
+                         bool require_local_window);
     const std::string& frameId() const { return mp_.frame_id_; }
     void getRegion(Eigen::Vector3d& ori, Eigen::Vector3d& size);
     inline double getResolution() const;
@@ -134,8 +134,13 @@ private:
     MappingParameters mp_;
     MappingData md_;
     uint64_t map_generation_{0};
-    int64_t last_cloud_update_ns_{0};
+    int64_t last_cloud_update_ns_{0}, last_cloud_stamp_ns_{0};
+    int64_t last_odom_stamp_ns_{0}, last_odom_receive_ns_{0};
+    int vertical_inflation_cells_{1};
 
+    pcl::PointCloud<pcl::PointXYZ> static_cloud_;
+    int64_t static_stamp_ns_{0};
+    void staticCloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr& cloud);
     void cloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr& cloud);
     void odomCallback(const nav_msgs::msg::Odometry::SharedPtr odom);
 
@@ -144,7 +149,7 @@ private:
     inline void inflatePoint(const Eigen::Vector3i& pt, int step, std::vector<Eigen::Vector3i>& pts);
     rclcpp::Node::SharedPtr node_;
 
-    rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr indep_cloud_sub_;
+    rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr indep_cloud_sub_, static_cloud_sub_;
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr indep_odom_sub_;
 
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr map_pub_;

@@ -78,15 +78,15 @@ def main(args=None):
             yaw.data = math.radians(options.yaw_deg)
         else:
             yaw = Empty()
-        for _ in range(5):
-            msg.header.stamp = node.get_clock().now().to_msg()
-            if options.yaw_deg is not None:
-                yaw_publisher.publish(yaw)
-            else:
-                clear_yaw_publisher.publish(yaw)
-            publisher.publish(msg)
-            rclpy.spin_once(node, timeout_sec=0.1)
-            time.sleep(0.05)
+        # Reliability is provided by DDS acknowledgements. Reissuing the
+        # same goal as five fresh commands can restart a route in flight.
+        heading_pub = yaw_publisher if options.yaw_deg is not None else clear_yaw_publisher
+        if heading_pub.get_subscription_count() > 0:
+            heading_pub.publish(yaw)
+            if not heading_pub.wait_for_all_acked(Duration(seconds=2)):
+                raise RuntimeError('heading command was not acknowledged')
+        msg.header.stamp = node.get_clock().now().to_msg()
+        publisher.publish(msg)
         if not publisher.wait_for_all_acked(Duration(seconds=2)):
             raise RuntimeError(f'goal transmission was not acknowledged on {options.topic}')
         heading = (f'fixed PX4 NED heading {options.yaw_deg:g} deg'

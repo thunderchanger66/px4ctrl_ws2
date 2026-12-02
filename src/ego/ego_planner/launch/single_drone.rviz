@@ -131,7 +131,7 @@ Visualization Manager:
                 {}
               Topic:
                 Depth: 5
-                Durability Policy: Volatile
+                Durability Policy: Transient Local
                 Filter size: 10
                 History Policy: Keep Last
                 Reliability Policy: Reliable
@@ -189,7 +189,7 @@ Visualization Manager:
                 Filter size: 10
                 History Policy: Keep Last
                 Reliability Policy: Reliable
-                Value: /drone_0_vis/path
+                Value: /fastlio2/lio_path
               Value: true
           Enabled: true
           Name: Planning

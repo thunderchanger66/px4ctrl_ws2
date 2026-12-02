@@ -1,0 +1,147 @@
+dc5335ce3ebbe9d687fe6722057511969b1c0f6c
+main
+ M README.md
+ M scripts/run_ego_sitl_smoke.sh
+ M scripts/test_traj_switch_protocol.py
+ M src/controller/CMakeLists.txt
+ M src/controller/README.md
+ M src/controller/config/px4ctrl_gra_mid360.yaml
+ M src/controller/config/px4ctrl_x500.yaml
+ M src/controller/launch/bringup.launch.py
+ M src/controller/scripts/ego_position_command_adapter.py
+ D src/controller/scripts/offboard_thrust_probe.py
+ M src/controller/src/px4ctrl_node.cpp
+ M src/controller/test/test_controller_integration.py
+ M src/ego/bspline_opt/CMakeLists.txt
+ D src/ego/bspline_opt/include/bspline_opt/gradient_descent_optimizer.h
+ M src/ego/bspline_opt/src/bspline_optimizer.cpp
+ D src/ego/bspline_opt/src/gradient_descent_optimizer.cpp
+ M src/ego/ego_planner/README.md
+ M src/ego/ego_planner/include/ego_planner/ego_replan_fsm.h
+ M src/ego/ego_planner/include/ego_planner/planner_manager.h
+ M src/ego/ego_planner/launch/advanced_param.launch.py
+ M src/ego/ego_planner/launch/single_uav_gazebo.launch.py
+ M src/ego/ego_planner/src/ego_replan_fsm.cpp
+ M src/ego/ego_planner/src/planner_manager.cpp
+ M src/ego/ego_planner/src/traj_server.cpp
+ D src/ego/plan_env/include/plan_env/linear_obj_model.h
+ M src/ego/traj_utils/CMakeLists.txt
+ M src/ego/traj_utils/include/traj_utils/plan_container.hpp
+ D src/ego/traj_utils/msg/DataDisp.msg
+ M src/ego/traj_utils/package.xml
+ M src/fastlio2_px4_odom_bridge/README.md
+ M src/fastlio2_px4_odom_bridge/src/fastlio2_px4_odom_bridge_node.cpp
+ M src/utils/quadrotor_msgs/CMakeLists.txt
+ D src/utils/quadrotor_msgs/msg/AuxCommand.msg
+ D src/utils/quadrotor_msgs/msg/Bspline.msg
+ D src/utils/quadrotor_msgs/msg/Corrections.msg
+ D src/utils/quadrotor_msgs/msg/Gains.msg
+ D src/utils/quadrotor_msgs/msg/LQRTrajectory.msg
+ D src/utils/quadrotor_msgs/msg/Odometry.msg
+ D src/utils/quadrotor_msgs/msg/OutputData.msg
+ D src/utils/quadrotor_msgs/msg/PPROutputData.msg
+ D src/utils/quadrotor_msgs/msg/PolynomialTrajectory.msg
+ D src/utils/quadrotor_msgs/msg/SO3Command.msg
+ D src/utils/quadrotor_msgs/msg/Serial.msg
+ D src/utils/quadrotor_msgs/msg/StatusData.msg
+ D src/utils/quadrotor_msgs/msg/TRPYCommand.msg
+ M src/utils/quadrotor_msgs/package.xml
+ M "\345\217\202\346\225\260\344\277\256\346\224\271\346\214\207\345\215\227.md"
+?? EGO_Codex_Development_Spec_Phase2.md
+?? scripts/analyze_straight_tracking.py
+?? scripts/ego_sitl_bag_qos.yaml
+?? test/experiments/2026-11-30_straight_tracking/
+?? test/experiments/2026-12-01_ego_phase2/
+ README.md                                          |   6 +-
+ scripts/run_ego_sitl_smoke.sh                      |  64 +++--
+ scripts/test_traj_switch_protocol.py               |  37 +++
+ src/controller/CMakeLists.txt                      |   2 -
+ src/controller/README.md                           |   5 +-
+ src/controller/config/px4ctrl_gra_mid360.yaml      |   5 +-
+ src/controller/config/px4ctrl_x500.yaml            |   1 -
+ src/controller/launch/bringup.launch.py            |  16 +-
+ .../scripts/ego_position_command_adapter.py        |  79 +++---
+ src/controller/scripts/offboard_thrust_probe.py    | 271 -------------------
+ src/controller/src/px4ctrl_node.cpp                | 135 +++++-----
+ src/controller/test/test_controller_integration.py |  85 +++++-
+ src/ego/bspline_opt/CMakeLists.txt                 |   1 -
+ .../bspline_opt/gradient_descent_optimizer.h       |  52 ----
+ src/ego/bspline_opt/src/bspline_optimizer.cpp      |   1 -
+ .../bspline_opt/src/gradient_descent_optimizer.cpp |  96 -------
+ src/ego/ego_planner/README.md                      |  23 +-
+ .../include/ego_planner/ego_replan_fsm.h           |  22 +-
+ .../include/ego_planner/planner_manager.h          |   1 -
+ .../ego_planner/launch/advanced_param.launch.py    |   2 -
+ .../ego_planner/launch/single_uav_gazebo.launch.py |   5 -
+ src/ego/ego_planner/src/ego_replan_fsm.cpp         | 210 +++++++--------
+ src/ego/ego_planner/src/planner_manager.cpp        |   8 +-
+ src/ego/ego_planner/src/traj_server.cpp            | 240 ++++++-----------
+ .../plan_env/include/plan_env/linear_obj_model.h   | 291 ---------------------
+ src/ego/traj_utils/CMakeLists.txt                  |   9 +-
+ .../include/traj_utils/plan_container.hpp          | 174 +-----------
+ src/ego/traj_utils/msg/DataDisp.msg                |   7 -
+ src/ego/traj_utils/package.xml                     |   1 -
+ src/fastlio2_px4_odom_bridge/README.md             |  17 +-
+ .../src/fastlio2_px4_odom_bridge_node.cpp          |  20 +-
+ src/utils/quadrotor_msgs/CMakeLists.txt            |  25 +-
+ src/utils/quadrotor_msgs/msg/AuxCommand.msg        |   5 -
+ src/utils/quadrotor_msgs/msg/Bspline.msg           |   9 -
+ src/utils/quadrotor_msgs/msg/Corrections.msg       |   2 -
+ src/utils/quadrotor_msgs/msg/Gains.msg             |   4 -
+ src/utils/quadrotor_msgs/msg/LQRTrajectory.msg     |  30 ---
+ src/utils/quadrotor_msgs/msg/Odometry.msg          |   8 -
+ src/utils/quadrotor_msgs/msg/OutputData.msg        |  12 -
+ src/utils/quadrotor_msgs/msg/PPROutputData.msg     |  16 --
+ .../quadrotor_msgs/msg/PolynomialTrajectory.msg    |  28 --
+ src/utils/quadrotor_msgs/msg/SO3Command.msg        |   6 -
+ src/utils/quadrotor_msgs/msg/Serial.msg            |  13 -
+ src/utils/quadrotor_msgs/msg/StatusData.msg        |   4 -
+ src/utils/quadrotor_msgs/msg/TRPYCommand.msg       |   6 -
+ src/utils/quadrotor_msgs/package.xml               |  11 +-
+ ...277\256\346\224\271\346\214\207\345\215\227.md" |   5 +-
+ 47 files changed, 534 insertions(+), 1536 deletions(-)
+      1 "\345\217\202\346\225\260\344\277\256\346\224\271\346\214\207\345\215\227.md"
+      1 .gitignore
+      1 EGO_ALGORITHM_WORKFLOW.md
+      1 EGO_Codex_Development_Spec.md
+      1 README.md
+      1 docs/ego_enhancement_report.md
+      1 scripts/analyze_ego_rosbag.py
+      1 scripts/analyze_ego_sitl_logs.py
+      1 scripts/inject_sitl_obstacle.py
+      1 scripts/record_ego_diagnostics.sh
+      1 scripts/run_ego_sitl_smoke.sh
+      1 scripts/run_switch_delay_matrix.sh
+      1 scripts/test_traj_switch_protocol.py
+      1 src/controller/CMakeLists.txt
+      1 src/controller/README.md
+      2 src/controller/config
+      1 src/controller/include
+      2 src/controller/launch
+      3 src/controller/msg
+      1 src/controller/package.xml
+      4 src/controller/scripts
+      1 src/controller/src
+      1 src/controller/test
+     11 src/ego/bspline_opt
+     17 src/ego/ego_planner
+      4 src/ego/path_searching
+      5 src/ego/plan_env
+     13 src/ego/traj_utils
+      1 src/fastlio2_px4_odom_bridge/CMakeLists.txt
+      1 src/fastlio2_px4_odom_bridge/README.md
+      1 src/fastlio2_px4_odom_bridge/config
+      1 src/fastlio2_px4_odom_bridge/launch
+      1 src/fastlio2_px4_odom_bridge/package.xml
+      1 src/fastlio2_px4_odom_bridge/src
+    272 src/utils/px4_msgs
+     16 src/utils/quadrotor_msgs
+      1 test/experiments/2026-11-26_p01-p07_three_speed_terminal_correction
+      1 test/experiments/2026-11-27_p01-p07_three_speed_clean
+     12 test/experiments/2026-11-30_ego_codex
+      1 test/experiments/benchmark_observer.py
+Linux 7.0.0-38-generic
+8.11.0
+cmake version 3.28.3
+c61b778e2dd6d1b958097bb62db6124cb1ddb36e
+7d6052d0d044ac6cd18084d5fc54bbfd65b35c27

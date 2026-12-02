@@ -1,0 +1,22 @@
+/drone_0_traj_server:
+  ros__parameters:
+    planning_frame: lidar
+    qos_overrides:
+      /clock:
+        subscription:
+          depth: 1
+          durability: volatile
+          history: keep_last
+          reliability: best_effort
+      /parameter_events:
+        publisher:
+          depth: 1000
+          durability: volatile
+          history: keep_last
+          reliability: reliable
+    replan/max_switch_lateness_sec: 0.04
+    start_type_description_service: true
+    traj_server/initial_yaw: 0.0
+    traj_server/time_forward: 1.0
+    use_sim_time: true
+

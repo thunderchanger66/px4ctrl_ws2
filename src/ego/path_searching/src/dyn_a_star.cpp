@@ -265,13 +265,32 @@ bool AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d end_
                         continue; //in closed set.
                     }
 
-                    neighborPtr->rounds = rounds_;
-
                     if (checkOccupancy(Index2Coord(neighborPtr->index)))
                     {
                         continue;
                     }
 
+                    {
+                        const Vector3d a = Index2Coord(current->index), b = Index2Coord(neighborIdx);
+                        const Vector3d delta = b - a;
+                        const int pieces = std::max(1, static_cast<int>(
+                            std::ceil(delta.norm() / (0.5 * grid_map_->getResolution()))));
+                        if (pieces > 32) continue;
+                        bool edge_clear = true;
+                        for (int piece = 0; piece < pieces; ++piece)
+                        {
+                            const Vector3d lo = a + (static_cast<double>(piece) / pieces) * delta;
+                            const Vector3d hi = a + (static_cast<double>(piece + 1) / pieces) * delta;
+                            if (!grid_map_->inflatedBoxFree(lo.cwiseMin(hi).array() - 1e-8,
+                                                           lo.cwiseMax(hi).array() + 1e-8, true))
+                            {
+                                edge_clear = false;
+                                break;
+                            }
+                        }
+                        if (!edge_clear) continue;
+                    }
+                    neighborPtr->rounds = rounds_;
                     double static_cost = sqrt(dx * dx + dy * dy + dz * dz);
                     tentative_gScore = current->gScore + static_cost;
 

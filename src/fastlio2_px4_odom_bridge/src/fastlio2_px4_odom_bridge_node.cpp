@@ -120,8 +120,31 @@ public:
     local_position_sub_ = create_subscription<px4_msgs::msg::VehicleLocalPosition>(
       get_parameter("px4_local_position_topic").as_string(), qos,
       [this](const px4_msgs::msg::VehicleLocalPosition::SharedPtr msg) {
-        if (msg->timestamp <= px4_timestamp_us_) return;
+        if (msg->timestamp == 0) return;
+        if (msg->timestamp <= px4_timestamp_us_) {
+          const auto previous = rollback_candidate_us_;
+          rollback_candidate_us_ = 0;
+          if (px4_timestamp_us_ - msg->timestamp < 250000) return;
+          if (previous == 0 || msg->timestamp <= previous || msg->timestamp - previous > 150000) {
+            rollback_candidate_us_ = msg->timestamp;
+            return;
+          }
+          // Re-estimate the DDS offset without resetting odometry continuity
+          // or the already established spatial origin.
+          last_mapped_sample_us_.reset();
+          last_sync_ros_us_.reset();
+          last_sync_px4_timestamp_us_.reset();
+          timestamp_anchor_ros_us_.reset();
+          px4_ros_clock_rate_ = 1.0;
+          RCLCPP_WARN(get_logger(), "PX4 feedback clock rebased; restarting timestamp mapping");
+        }
+        rollback_candidate_us_ = 0;
         px4_timestamp_us_ = msg->timestamp;
+        const auto now_ns = get_clock()->now().nanoseconds();
+        if (now_ns > 0 && now_ns >= last_px4_ros_receipt_ns_) {
+          last_px4_ros_receipt_ns_ = now_ns;
+          update_clock_mapping(now_ns, msg->timestamp);
+        }
         px4_local_position_ = Vector3(msg->x, msg->y, msg->z);
         // During EKF startup xy_valid can be false even though PX4 has
         // already established its local origin.  The first finite sample is
@@ -138,6 +161,22 @@ private:
   void update_clock_mapping(int64_t ros_now_ns, uint64_t px4_timestamp_us)
   {
     const double ros_now_us = static_cast<double>(ros_now_ns) / 1000.0;
+    const double observed_px4_us = static_cast<double>(px4_timestamp_us);
+    if (timestamp_anchor_ros_us_) {
+      const double dt_us = ros_now_us - *timestamp_anchor_ros_us_;
+      if (dt_us <= 0.0) return;
+      // Carry the estimate forward with the old rate before changing the slope.
+      // Limit phase correction so a delayed DDS callback cannot step the clock.
+      const double advance_us = px4_ros_clock_rate_ * dt_us;
+      const double predicted_us = timestamp_anchor_px4_us_ + advance_us;
+      const double max_correction_us = 0.1 * advance_us;
+      timestamp_anchor_px4_us_ = predicted_us + std::clamp(
+        0.15 * (observed_px4_us - predicted_us), -max_correction_us, max_correction_us);
+    } else {
+      timestamp_anchor_px4_us_ = observed_px4_us;
+    }
+    timestamp_anchor_ros_us_ = ros_now_us;
+
     if (last_sync_ros_us_ && last_sync_px4_timestamp_us_) {
       const double delta_ros_us = ros_now_us - *last_sync_ros_us_;
       const double delta_px4_us = static_cast<double>(px4_timestamp_us) -
@@ -155,10 +194,11 @@ private:
       last_sync_px4_timestamp_us_ = px4_timestamp_us;
     }
 
-    timestamp_offset_us_ = static_cast<double>(px4_timestamp_us) - px4_ros_clock_rate_ * ros_now_us;
     if (!clock_mapping_logged_) {
-      RCLCPP_INFO(get_logger(), "Started FAST-LIO to PX4 clock mapping: rate %.7f, offset %.3f ms",
-        px4_ros_clock_rate_, *timestamp_offset_us_ / 1000.0);
+      RCLCPP_INFO(get_logger(),
+        "Started FAST-LIO to PX4 clock mapping: rate %.7f anchor_ros=%.0f us anchor_px4=%llu us",
+        px4_ros_clock_rate_, ros_now_us,
+        static_cast<unsigned long long>(px4_timestamp_us));
       clock_mapping_logged_ = true;
     }
   }
@@ -238,7 +278,8 @@ private:
         "Skipping FAST-LIO sample outside the time window: age %.3f s", sample_age_sec);
       return;
     }
-    if (px4_timestamp_us_ == 0) return;
+    if (!timestamp_anchor_ros_us_ || px4_timestamp_us_ == 0 ||
+      ros_now_ns < last_px4_ros_receipt_ns_ || ros_now_ns - last_px4_ros_receipt_ns_ > 500000000LL) return;
 
     // q_in maps FAST-LIO child/body axes into the lidar world. The output
     // quaternion must map PX4 FRD body axes into PX4 NED world axes.
@@ -334,10 +375,9 @@ private:
     // FAST-LIO stamps use ROS simulation time and PX4 uses its own clock.
     // Continuously estimate their rate and offset so clock drift does not make
     // recent sensor samples appear seconds old to EKF2.
-    update_clock_mapping(ros_now_ns, px4_timestamp_us_);
-    const uint64_t input_stamp_us = static_cast<uint64_t>(stamp_ns / 1000LL);
-    const double mapped_sample_double = px4_ros_clock_rate_ * static_cast<double>(input_stamp_us) +
-      *timestamp_offset_us_;
+    const double input_stamp_us = static_cast<double>(stamp_ns) / 1000.0;
+    const double mapped_sample_double = timestamp_anchor_px4_us_ +
+      px4_ros_clock_rate_ * (input_stamp_us - *timestamp_anchor_ros_us_);
     if (!std::isfinite(mapped_sample_double) ||
       mapped_sample_double > static_cast<double>(std::numeric_limits<int64_t>::max()) ||
       mapped_sample_double < static_cast<double>(std::numeric_limits<int64_t>::min()))
@@ -358,8 +398,16 @@ private:
       return;
     }
     if (last_mapped_sample_us_ && mapped_sample <= *last_mapped_sample_us_) {
+      const double mapped_regression_ms =
+        static_cast<double>(*last_mapped_sample_us_ - mapped_sample) / 1000.0;
+      const double input_step_ms = last_stamp_ns_ ?
+        static_cast<double>(stamp_ns - *last_stamp_ns_) / 1e6 : 0.0;
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
-        "Skipping non-monotonic mapped FAST-LIO timestamp");
+        "Skipping non-monotonic mapped FAST-LIO timestamp: regression=%.3f ms input_step=%.3f ms "
+        "clock_rate=%.9f anchor_lag=%.3f ms px4_now=%llu",
+        mapped_regression_ms, input_step_ms, px4_ros_clock_rate_,
+        (static_cast<double>(px4_timestamp_us_) - timestamp_anchor_px4_us_) / 1000.0,
+        static_cast<unsigned long long>(px4_timestamp_us_));
       return;
     }
     out.timestamp = px4_timestamp_us_;
@@ -440,8 +488,11 @@ private:
   rclcpp::Publisher<px4_msgs::msg::VehicleOdometry>::SharedPtr odom_pub_;
   rclcpp::Publisher<std_msgs::msg::Empty>::SharedPtr emergency_pub_;
   uint64_t px4_timestamp_us_{0};
+  int64_t last_px4_ros_receipt_ns_{0};
+  uint64_t rollback_candidate_us_{0};
   double px4_ros_clock_rate_{1.0};
-  std::optional<double> timestamp_offset_us_;
+  std::optional<double> timestamp_anchor_ros_us_;
+  double timestamp_anchor_px4_us_{0.0};
   std::optional<double> last_sync_ros_us_;
   std::optional<uint64_t> last_sync_px4_timestamp_us_;
   bool clock_mapping_logged_{false};

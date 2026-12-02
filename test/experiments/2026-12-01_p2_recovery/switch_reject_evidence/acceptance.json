@@ -1,0 +1,118 @@
+{
+  "switch_reject": {
+    "pass": false,
+    "checks": {
+      "runner": true,
+      "profile": true,
+      "no_process_crash": true,
+      "active_splines": true,
+      "reference_envelope": true,
+      "candidate_rejected_by_new_map": true,
+      "old_trajectory_safe_prefix_retained": true,
+      "eventual_goal_settled": false,
+      "stopped_safely_or_settled": true,
+      "hover_after_stop": true,
+      "no_brake_fault": true
+    },
+    "evidence": {
+      "goal_sim_sec": 22.79204197423636,
+      "active_ids": [
+        1,
+        2,
+        4
+      ],
+      "missing_active_splines": [],
+      "certified_reference_vaj": [
+        0.989546293549063,
+        0.616030548307811,
+        0.799259129620979
+      ],
+      "feedback_count": 1590,
+      "post_goal_offboard_valid": true,
+      "post_goal_speed_peak_mps": 0.34738510532848055,
+      "profile_source": "ROS parameter service",
+      "plans": 9,
+      "accepted_plans": 2,
+      "planning_steady_ms": {
+        "p50": 0.136,
+        "p95": 10.722799999999996,
+        "p99": 13.888559999999998,
+        "max": 14.68
+      },
+      "offers": 1,
+      "server_active": 0,
+      "fsm_active": 0,
+      "server_activation_late_ms": null,
+      "first_output_late_ms": null,
+      "activation_state_position_error_m": null,
+      "activation_state_velocity_error_mps": null,
+      "preparation_ros_ms": {
+        "p50": 2.0,
+        "p95": 2.0,
+        "p99": 2.0,
+        "max": 2.0
+      },
+      "normal_leads_s": [
+        "0.200"
+      ],
+      "c2": [
+        "EGO_C2 id=3 mode=direct dp=0.000000000 dv=0.000000000 da=0.000000000"
+      ],
+      "terminal": [],
+      "brake": [
+        "EGO_BRAKE id=4 duration=2.318 distance=0.416 acceleration_estimated=1",
+        "EGO_BRAKE stopped elapsed=3.102 position_error=0.062 speed=0.060 ros_sec=27.217000"
+      ],
+      "guards": [],
+      "brake_result": "settled",
+      "goal_lidar_m": [
+        10.0,
+        0.0,
+        0.5
+      ],
+      "goal_ned_m": [
+        0.0049,
+        9.9933,
+        -0.4734
+      ],
+      "start_source": "/goal_pose receive time",
+      "hover_ned_m": [
+        -0.04151790589094162,
+        0.004238588735461235,
+        -0.47226136922836304
+      ],
+      "result": "failed",
+      "reference_outcome": "held away from the requested goal",
+      "flight_window_end_s": 3.4929794122083493,
+      "observed_healthy_s": 31.793025570464412,
+      "position_resets_inside_window": 0,
+      "reference_stop_s": 3.4929794122083493,
+      "stable_arrival_s": null,
+      "tracking_rmse_m": 0.03553016412703261,
+      "tracking_p95_m": 0.049229168053494275,
+      "tracking_max_m": 0.04987112515712029,
+      "last_healthy_goal_error_m": 9.579570483151967,
+      "final_3s_p95_goal_error_m": 9.582976846540875,
+      "goal_along_track_overshoot_m": 0.0,
+      "hold_max_deviation_m": 0.07651891830584717,
+      "actual_speed_peak_mps": 0.34738510532848055,
+      "px4_acceleration_peak_mps2": 0.38289217914972223,
+      "offboard_or_local_validity_lost": false,
+      "raw_reference_peak_speed_mps": 0.30514170287761583,
+      "raw_reference_peak_acceleration_mps2": 0.3279988507315919,
+      "sampled_reference_peak_jerk_mps3": 0.7992591296211393,
+      "tracking_saturation_fraction": 0.0,
+      "rejected_switch_recovery": {
+        "safe_remaining_s": 3.388,
+        "retry_window_s": 1.25
+      },
+      "post_brake_hold": {
+        "duration_s": 27.36006133770678,
+        "speed_peak_mps": 0.040745484120844236,
+        "position_drift_m": 0.04834098803475055,
+        "healthy_offboard": true
+      },
+      "strict_terminal_confirmation": null
+    }
+  }
+}

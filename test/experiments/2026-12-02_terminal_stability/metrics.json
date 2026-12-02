@@ -1,0 +1,243 @@
+{
+  "baseline": [
+    {
+      "goal": [
+        4.0,
+        -4.0,
+        0.5
+      ],
+      "final_error_m": 0.019014113035891667,
+      "final_speed_mps": 0.006482006005775477,
+      "hold_position_p2p_m": [
+        0.0066543420267031195,
+        0.007417636453715737,
+        0.010284414827164523
+      ],
+      "hold_speed_rms_mps": 0.00524841520234743,
+      "tracking_ned_rmse_m": 0.08137900852766593,
+      "reference_end_sec": 18.830000000000002,
+      "hold_samples": 60
+    },
+    {
+      "goal": [
+        4.18,
+        -4.0,
+        0.5
+      ],
+      "final_error_m": 0.021158610635783,
+      "final_speed_mps": 0.01642517443244689,
+      "hold_position_p2p_m": [
+        0.07500709875112133,
+        0.07416895436342275,
+        0.02008610332383759
+      ],
+      "hold_speed_rms_mps": 0.030698803406866235,
+      "tracking_ned_rmse_m": 0.017035377257894755,
+      "reference_end_sec": 3.5700000000000003,
+      "hold_samples": 60
+    }
+  ],
+  "heading_tuning_px4ctrl": [
+    {
+      "goal": [
+        4.0,
+        -4.0,
+        0.5
+      ],
+      "final_error_m": 0.03229012396495028,
+      "final_speed_mps": 0.004358210460457576,
+      "hold_position_p2p_m": [
+        0.014444291367051498,
+        0.015293172105969699,
+        0.010114895400709645
+      ],
+      "hold_speed_rms_mps": 0.006482479190637873,
+      "tracking_ned_rmse_m": 0.07039240371368183,
+      "reference_end_sec": 18.193000000000005,
+      "hold_samples": 60
+    },
+    {
+      "goal": [
+        4.18,
+        -4.0,
+        0.5
+      ],
+      "final_error_m": 0.023711834434436672,
+      "final_speed_mps": 0.003687451148923829,
+      "hold_position_p2p_m": [
+        0.016541855896463176,
+        0.023768898783163017,
+        0.008967018515196545
+      ],
+      "hold_speed_rms_mps": 0.008755197449146518,
+      "tracking_ned_rmse_m": 0.021806895630970272,
+      "reference_end_sec": 4.390000000000001,
+      "hold_samples": 60
+    }
+  ],
+  "heading_tuning_navigation": [
+    {
+      "goal": [
+        4.0,
+        -4.0,
+        0.5
+      ],
+      "final_error_m": 0.0206645422903396,
+      "final_speed_mps": 0.00989861188064953,
+      "hold_position_p2p_m": [
+        0.005128235269213466,
+        0.018022817193678264,
+        0.01532382076492711
+      ],
+      "hold_speed_rms_mps": 0.0072556304611603156,
+      "tracking_ned_rmse_m": 0.04627941665830967,
+      "reference_end_sec": 17.717999999999996,
+      "hold_samples": 59
+    },
+    {
+      "goal": [
+        4.18,
+        -4.0,
+        0.5
+      ],
+      "final_error_m": 0.012531778108197531,
+      "final_speed_mps": 0.006871680853798801,
+      "hold_position_p2p_m": [
+        0.019020733813708723,
+        0.03299422441173849,
+        0.0058557768547485844
+      ],
+      "hold_speed_rms_mps": 0.009210020169701207,
+      "tracking_ned_rmse_m": 0.02007819978523416,
+      "reference_end_sec": 4.090000000000003,
+      "hold_samples": 60
+    }
+  ],
+  "final_px4ctrl_ws2": [
+    {
+      "goal": [
+        4.0,
+        -4.0,
+        0.5
+      ],
+      "final_error_m": 0.03076728386902449,
+      "final_speed_mps": 0.006418615773482995,
+      "hold_position_p2p_m": [
+        0.018117112777799704,
+        0.020783428034611084,
+        0.005914259499615271
+      ],
+      "hold_speed_rms_mps": 0.009254801653078059,
+      "tracking_ned_rmse_m": 0.045780665459137025,
+      "reference_end_sec": 16.531,
+      "hold_samples": 60
+    },
+    {
+      "goal": [
+        4.18,
+        -4.0,
+        0.5
+      ],
+      "final_error_m": 0.02445999825774702,
+      "final_speed_mps": 0.0033279788964808432,
+      "hold_position_p2p_m": [
+        0.027764450101694038,
+        0.03765010777537636,
+        0.007647432874479554
+      ],
+      "hold_speed_rms_mps": 0.01242481811634086,
+      "tracking_ned_rmse_m": 0.024817874493411773,
+      "reference_end_sec": 3.309999999999995,
+      "hold_samples": 60
+    }
+  ],
+  "final_navigation_cube": {
+    "outbound": "outbound_REACHED p=(9.953,-0.009,0.505) error_m=0.048 speed_mps=0.032 elapsed_sec=19.6",
+    "return": "return_REACHED p=(0.066,0.066,0.509) error_m=0.094 speed_mps=0.061 elapsed_sec=19.5",
+    "map_observation": "after spawn: {'inflated_map': (160, 41.660004), 'world_cloud': (28, 26.010003)}",
+    "clock": {
+      "ros_sim_time_sec": 93.339,
+      "ros_clock": {
+        "count": 5687,
+        "rate_hz": 1000.9421486799409,
+        "nonmonotonic": 0,
+        "duplicate_stamps": 0,
+        "backward_stamps": 0,
+        "step_ms_p50_p95": [
+          1.0,
+          1.0
+        ]
+      },
+      "fastlio_odom": {
+        "count": 59,
+        "rate_hz": 10.228957000197225,
+        "nonmonotonic": 0,
+        "duplicate_stamps": 0,
+        "backward_stamps": 0,
+        "step_ms_p50_p95": [
+          99.9700055,
+          101.3640034
+        ]
+      },
+      "fastlio_odom_age_ms_p50_p95_max": [
+        26.010003,
+        32.61950199999993,
+        142.010003
+      ],
+      "fastlio_cloud": {
+        "count": 59,
+        "rate_hz": 10.228362471319029,
+        "nonmonotonic": 0,
+        "duplicate_stamps": 0,
+        "backward_stamps": 0,
+        "step_ms_p50_p95": [
+          99.9700055,
+          101.3640034
+        ]
+      },
+      "fastlio_cloud_age_ms_p50_p95_max": [
+        26.010003,
+        32.71950199999993,
+        142.010003
+      ],
+      "inflated_map": {
+        "count": 51,
+        "rate_hz": 8.904650998164843,
+        "nonmonotonic": 1,
+        "duplicate_stamps": 1,
+        "backward_stamps": 0,
+        "step_ms_p50_p95": [
+          100.645,
+          200.665001
+        ]
+      },
+      "inflated_map_age_ms_p50_p95_max": [
+        70.220002,
+        116.350003,
+        140.220002
+      ],
+      "px4_local_clock": {
+        "count": 389,
+        "rate_hz": 48.70556927052979,
+        "nonmonotonic": 0,
+        "duplicate_stamps": 0,
+        "backward_stamps": 0,
+        "step_ms_p50_p95": [
+          24.0,
+          24.0
+        ]
+      },
+      "px4_visual_sample_age_ms_p50_p95_max": [
+        13.268,
+        17.899599999999996,
+        72.861
+      ],
+      "px4_visual_published_sample_nonmonotonic": 0
+    },
+    "terminal_events": [
+      "EGO_TERMINAL goal=1 result=settled error=0.0480 speed=0.0319 corrections=0 ros_sec=55.835000",
+      "EGO_TERMINAL_CORRECTION id=5 distance=0.109 duration=2.699 limits=[0.200,0.250,0.650]",
+      "EGO_TERMINAL goal=2 result=settled error=0.0410 speed=0.0083 corrections=1 ros_sec=88.824000"
+    ]
+  }
+}

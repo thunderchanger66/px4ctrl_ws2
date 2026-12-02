@@ -1,5 +1,7 @@
 # EGO 规划、轨迹服务器与 PX4Ctrl 链路改进报告
 
+> 历史阶段记录。本文中的多配置启动命令已由 [当前单配置流程](../README.md) 取代。
+
 日期：2026-11-30  
 工作区：`/home/thunder/ego_planner_navigation`；同步目标：`/home/thunder/GRA_1/px4ctrl_ws2`  
 主工作区基线提交：`cdd52a540ab26a4e02ef0ff0e55b2f151f6b705c`（`main`，开始时工作树干净）；目标工作区基线提交：`72165f96a94efc37ef56b78c82e6382dcd23dfcf`（`main`，除用户提供的规范文件外干净）。目标仓库 EGO/launch 原始源码与主工作区有差异，已保留其独有实现并逐项适配。  

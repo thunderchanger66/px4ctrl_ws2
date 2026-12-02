@@ -1,0 +1,11 @@
+{
+  "scope": "inspection workspace cold-start SITL, recorder first PX4-local sample after the goal (pre-goal hover sample not present)",
+  "goal_lidar_m": [3.0, 0.0, 0.65],
+  "px4_stable_arrival_s": 5.5,
+  "px4_ned_rmse_m": 0.0363,
+  "px4_ned_p95_m": 0.0607,
+  "px4_final_error_m": 0.0095,
+  "ego_terminal_error_m": 0.0298,
+  "ego_terminal_speed_mps": 0.0094,
+  "ego_terminal_ros_sec": 48.331
+}

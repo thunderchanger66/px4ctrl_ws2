@@ -1,0 +1,140 @@
+{
+  "switch_reject": {
+    "pass": true,
+    "checks": {
+      "runner": true,
+      "profile": true,
+      "no_process_crash": true,
+      "active_splines": true,
+      "reference_envelope": true,
+      "candidate_rejected_by_new_map": true,
+      "old_trajectory_safe_prefix_retained": true,
+      "eventual_goal_settled": true,
+      "stopped_safely_or_settled": true,
+      "hover_after_stop": true,
+      "no_brake_fault": true
+    },
+    "evidence": {
+      "goal_sim_sec": 22.371381786166015,
+      "active_ids": [
+        1,
+        2,
+        4,
+        5
+      ],
+      "missing_active_splines": [],
+      "certified_reference_vaj": [
+        0.9638587668406725,
+        0.6234940959317963,
+        0.6162405221023404
+      ],
+      "feedback_count": 1638,
+      "post_goal_offboard_valid": false,
+      "post_goal_speed_peak_mps": 0.9401366571494548,
+      "profile_source": "ROS parameter service",
+      "plans": 7,
+      "accepted_plans": 4,
+      "planning_steady_ms": {
+        "p50": 1.166,
+        "p95": 11.972599999999993,
+        "p99": 14.333719999999994,
+        "max": 14.924
+      },
+      "offers": 3,
+      "server_active": 2,
+      "fsm_active": 2,
+      "server_activation_late_ms": {
+        "p50": 2.000000000000668,
+        "p95": 3.800000000001269,
+        "p99": 3.9600000000013225,
+        "max": 4.000000000001336
+      },
+      "first_output_late_ms": {
+        "p50": 11.999999999998678,
+        "p95": 13.79999999999928,
+        "p99": 13.959999999999333,
+        "max": 13.999999999999346
+      },
+      "activation_state_position_error_m": {
+        "p50": 0.05394,
+        "p95": 0.0631308,
+        "p99": 0.06394776,
+        "max": 0.064152
+      },
+      "activation_state_velocity_error_mps": {
+        "p50": 0.055667,
+        "p95": 0.058346300000000004,
+        "p99": 0.058584460000000005,
+        "max": 0.058644
+      },
+      "preparation_ros_ms": {
+        "p50": 1.0,
+        "p95": 14.499999999999998,
+        "p99": 15.7,
+        "max": 16.0
+      },
+      "normal_leads_s": [
+        "0.200",
+        "0.200",
+        "0.200"
+      ],
+      "c2": [
+        "EGO_C2 id=3 mode=direct dp=0.000000000 dv=0.000000000 da=0.000000000",
+        "EGO_C2 id=4 mode=direct dp=0.000000000 dv=0.000000000 da=0.000000000",
+        "EGO_C2 id=5 mode=direct dp=0.000000000 dv=0.000000000 da=0.000000000"
+      ],
+      "terminal": [
+        "EGO_TERMINAL goal=2 result=settled error=0.0404 speed=0.0316 corrections=0 ros_sec=40.223000"
+      ],
+      "brake": [],
+      "guards": [],
+      "goal_lidar_m": [
+        10.0,
+        0.0,
+        0.5
+      ],
+      "goal_ned_m": [
+        0.0016,
+        9.9947,
+        -0.4942
+      ],
+      "start_source": "/goal_pose receive time",
+      "hover_ned_m": [
+        -0.03475649654865265,
+        0.06429843604564667,
+        -0.4813971519470215
+      ],
+      "result": "failed",
+      "reference_outcome": "no stationary reference at end of healthy segment",
+      "flight_window_end_s": 0.6546294071068282,
+      "observed_healthy_s": 0.6546294071068282,
+      "position_resets_inside_window": 0,
+      "reference_stop_s": null,
+      "stable_arrival_s": null,
+      "tracking_rmse_m": 0.01144660212044955,
+      "tracking_p95_m": 0.01572600006488724,
+      "tracking_max_m": 0.016529198671148014,
+      "last_healthy_goal_error_m": 9.928446888450766,
+      "final_3s_p95_goal_error_m": 9.93161395101294,
+      "goal_along_track_overshoot_m": 0.0,
+      "hold_max_deviation_m": null,
+      "actual_speed_peak_mps": 0.05228824483672543,
+      "px4_acceleration_peak_mps2": 0.20200974028216037,
+      "offboard_or_local_validity_lost": true,
+      "raw_reference_peak_speed_mps": 0.9367455844038985,
+      "raw_reference_peak_acceleration_mps2": 0.4163834145993418,
+      "sampled_reference_peak_jerk_mps3": 0.563046241726359,
+      "tracking_saturation_fraction": 0.0,
+      "rejected_switch_recovery": {
+        "safe_remaining_s": 2.939,
+        "retry_window_s": 1.25
+      },
+      "post_brake_hold": null,
+      "strict_terminal_confirmation": {
+        "error_m": 0.0404,
+        "speed_mps": 0.0316,
+        "ros_sec": 40.223
+      }
+    }
+  }
+}

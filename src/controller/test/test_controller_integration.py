@@ -8,17 +8,19 @@ import time
 import uuid
 
 from ament_index_python.packages import get_package_prefix
+from nav_msgs.msg import Odometry
+from quadrotor_msgs.msg import PositionCommand
 import pytest
 import rclpy
 from px4_msgs.msg import (
     OffboardControlMode, VehicleAttitudeSetpoint, VehicleLandDetected,
-    VehicleLocalPosition, VehicleStatus,
+    VehicleLocalPosition, VehicleOdometry, VehicleStatus,
 )
 from controller.msg import ControlDebug, DesiredState
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
-from std_msgs.msg import Bool, String
+from std_msgs.msg import Bool, Empty, String
 
 
 @pytest.fixture
@@ -42,8 +44,8 @@ def ros_graph():
             os.environ["ROS_DOMAIN_ID"] = old_domain
 
 
-def _start(executable, params):
-    binary = Path(get_package_prefix("controller")) / "lib" / "controller" / executable
+def _start(executable, params, package="controller"):
+    binary = Path(get_package_prefix(package)) / "lib" / package / executable
     assert binary.exists(), binary
     command = [str(binary), "--ros-args"]
     for name, value in params.items():
@@ -101,7 +103,6 @@ class Harness:
             "px4_status_topic": f"{root}/vehicle_status",
             "px4_local_position_topic": f"{root}/local_position",
             "px4_land_detected_topic": f"{root}/land_detected",
-            "px4_attitude_topic": f"{root}/attitude",
             "offboard_control_mode_topic": f"{root}/offboard_mode",
             "attitude_setpoint_topic": f"{root}/attitude_setpoint",
             "vehicle_command_topic": f"{root}/vehicle_command",
@@ -130,6 +131,7 @@ class Harness:
         self.setpoints = []
         self.diagnostics = []
         self.flight = {"armed": False, "offboard": False, "landed": True}
+        self.clock_offset_us = 0
         self._last_land = {"time": 0.0, "landed": None}
 
         self.status_pub = node.create_publisher(
@@ -152,7 +154,7 @@ class Harness:
                                  lambda msg: self.diagnostics.append(msg), 10)
 
     def publish_state(self):
-        stamp = time.monotonic_ns() // 1000
+        stamp = time.monotonic_ns() // 1000 + self.clock_offset_us
         status = VehicleStatus()
         status.timestamp = stamp
         status.arming_state = (VehicleStatus.ARMING_STATE_ARMED if self.flight["armed"]
@@ -265,5 +267,100 @@ def test_reference_frame_contract(ros_graph):
         # The same command in the configured frame must be accepted.
         _wait(executor, lambda: "tracking" in harness.states(),
               lambda: harness.publish_command("px4_local_ned"))
+    finally:
+        _stop(process)
+
+
+def test_px4_timestamp_rebase_during_tracking(ros_graph):
+    """A DDS clock correction leaves valid position and Offboard intact."""
+    node, executor = ros_graph
+    harness = Harness(node, executor, uuid.uuid4().hex[:8])
+    harness.params['local_position_timeout_sec'] = '0.2'
+    harness.params['local_position_fault_delay_sec'] = '0.2'
+    process = _start('px4ctrl_node', harness.params)
+    try:
+        harness.take_off()
+        _wait(executor, lambda: 'tracking' in harness.states(), harness.publish_command)
+        old_stamp = harness.setpoints[-1].timestamp
+        harness.clock_offset_us = -1_550_000
+        _wait(executor, lambda: harness.setpoints[-1].timestamp < old_stamp,
+              harness.publish_command, timeout=0.4)
+        end = time.monotonic() + 0.65
+        while time.monotonic() < end:
+            harness.publish_command()
+            executor.spin_once(timeout_sec=0.02)
+        assert harness.diagnostics[-1].state == 'tracking'
+        assert not any(s.startswith('safety_') for s in harness.statuses)
+    finally:
+        _stop(process)
+
+
+def test_odometry_and_reference_survive_px4_timestamp_rebase(ros_graph):
+    """Transport clock change must neither stop EKF input nor move the lidar origin."""
+    node, executor = ros_graph
+    harness = Harness(node, executor, uuid.uuid4().hex[:8])
+    base = harness.topics['desired_state_topic']
+    local = harness.topics['px4_local_position_topic']
+    lio_pub = node.create_publisher(Odometry, f'{base}/lio', 10)
+    command_pub = node.create_publisher(PositionCommand, f'{base}/ego', 10)
+    external, references = [], []
+    node.create_subscription(VehicleOdometry, f'{base}/ev', external.append, SENSOR_QOS)
+    node.create_subscription(DesiredState, f'{base}/adapted', references.append, 10)
+    bridge = _start('fastlio2_px4_odom_bridge_node', {
+        'input_topic': f'{base}/lio', 'output_topic': f'{base}/ev',
+        'px4_local_position_topic': local,
+    }, package='fastlio2_px4_odom_bridge')
+    adapter = _start('ego_position_command_adapter', {
+        'odom_topic': f'{base}/lio', 'command_topic': f'{base}/ego',
+        'desired_state_topic': f'{base}/adapted', 'px4_local_position_topic': local,
+    })
+
+    def publish():
+        harness.publish_state()
+        now = node.get_clock().now().to_msg()
+        lio = Odometry()
+        lio.header.stamp = now
+        lio.header.frame_id = 'lidar'
+        lio.pose.pose.orientation.w = 1.0
+        lio_pub.publish(lio)
+        reference = PositionCommand()
+        reference.header = lio.header
+        reference.trajectory_flag = reference.TRAJECTORY_STATUS_READY
+        command_pub.publish(reference)
+        time.sleep(0.01)
+
+    try:
+        _wait(executor, lambda: len(external) >= 3 and len(references) >= 3, publish)
+        last_sample = external[-1].timestamp_sample
+        old_reference = references[-1].position
+        harness.clock_offset_us = -1_550_000
+        previous = len(references)
+        _wait(executor, lambda: external[-1].timestamp_sample < last_sample and
+              len(references) > previous + 2, publish, timeout=0.5)
+        assert references[-1].position == old_reference
+        assert external[-1].reset_counter == 0
+    finally:
+        _stop(adapter)
+        _stop(bridge)
+
+
+def test_planner_brake_failure_stops_offboard_output(ros_graph):
+    """A failed planner brake must not be masked by a fresh tracking command."""
+    node, executor = ros_graph
+    harness = Harness(node, executor, uuid.uuid4().hex[:8])
+    fault = node.create_publisher(Empty, '/planning/brake_failure', 10)
+    process = _start('px4ctrl_node', harness.params)
+    try:
+        harness.take_off()
+        _wait(executor, lambda: 'tracking' in harness.states(), harness.publish_command)
+        _wait(executor, lambda: fault.get_subscription_count() == 1, harness.publish_command)
+        fault.publish(Empty())
+        _wait(executor, lambda: 'safety_latched_no_setpoint' in harness.statuses, harness.publish_command)
+        harness.setpoints.clear()
+        end = time.monotonic() + 0.20
+        while time.monotonic() < end:
+            harness.publish_command()
+            executor.spin_once(timeout_sec=0.02)
+        assert not harness.setpoints
     finally:
         _stop(process)

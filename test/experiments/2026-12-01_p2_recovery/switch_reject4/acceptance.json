@@ -1,0 +1,139 @@
+{
+  "switch_reject": {
+    "pass": false,
+    "checks": {
+      "runner": true,
+      "profile": true,
+      "no_process_crash": true,
+      "active_splines": true,
+      "reference_envelope": true,
+      "arrived": false,
+      "healthy_offboard": false,
+      "final_error": false,
+      "actual_speed_headroom": true,
+      "actual_acceleration_headroom": true,
+      "unsaturated": true,
+      "post_arrival_hold": false,
+      "tracking_rmse_m": true,
+      "tracking_p95_m": true,
+      "stable_arrival_s": false,
+      "ego_completion_s": true,
+      "candidate_rejected_by_new_map": false,
+      "old_trajectory_safe_prefix_retained": false,
+      "no_brake_fault": true,
+      "eventual_goal_settled": false
+    },
+    "evidence": {
+      "goal_sim_sec": 20.78934153550742,
+      "active_ids": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "missing_active_splines": [],
+      "certified_reference_vaj": [
+        0.9623004168253474,
+        0.3699068591782998,
+        0.8875107626209582
+      ],
+      "feedback_count": 1658,
+      "post_goal_offboard_valid": false,
+      "post_goal_speed_peak_mps": 1.0054803770839984,
+      "profile_source": "ROS parameter service",
+      "plans": 2,
+      "accepted_plans": 2,
+      "planning_steady_ms": {
+        "p50": 2.43,
+        "p95": 3.1266000000000003,
+        "p99": 3.18852,
+        "max": 3.204
+      },
+      "offers": 2,
+      "server_active": 2,
+      "fsm_active": 2,
+      "server_activation_late_ms": {
+        "p50": 3.0000000000001137,
+        "p95": 5.700000000000216,
+        "p99": 5.940000000000225,
+        "max": 6.000000000000227
+      },
+      "first_output_late_ms": {
+        "p50": 12.9999999999999,
+        "p95": 15.700000000001602,
+        "p99": 15.940000000001753,
+        "max": 16.00000000000179
+      },
+      "activation_state_position_error_m": {
+        "p50": 0.05676,
+        "p95": 0.0686184,
+        "p99": 0.06967248,
+        "max": 0.069936
+      },
+      "activation_state_velocity_error_mps": {
+        "p50": 0.041120000000000004,
+        "p95": 0.0480068,
+        "p99": 0.04861896,
+        "max": 0.048772
+      },
+      "preparation_ros_ms": {
+        "p50": 1.5,
+        "p95": 1.95,
+        "p99": 1.99,
+        "max": 2.0
+      },
+      "normal_leads_s": [
+        "0.200",
+        "0.200"
+      ],
+      "c2": [
+        "EGO_C2 id=2 mode=direct dp=0.000000000 dv=0.000000000 da=0.000000000",
+        "EGO_C2 id=3 mode=direct dp=0.000000000 dv=0.000000000 da=0.000000000"
+      ],
+      "terminal": [
+        "EGO_TERMINAL goal=1 result=settled error=0.0232 speed=0.0151 corrections=1 ros_sec=43.625000"
+      ],
+      "brake": [],
+      "guards": [],
+      "goal_lidar_m": [
+        10.0,
+        0.0,
+        0.5
+      ],
+      "goal_ned_m": [
+        0.0021,
+        9.9972,
+        -0.5323
+      ],
+      "start_source": "/goal_pose receive time",
+      "hover_ned_m": [
+        -0.03841838240623474,
+        0.0714975893497467,
+        -0.5227668285369873
+      ],
+      "result": "failed",
+      "reference_outcome": "no stationary reference at end of healthy segment",
+      "flight_window_end_s": 2.328708655201048,
+      "observed_healthy_s": 2.328708655201048,
+      "position_resets_inside_window": 0,
+      "reference_stop_s": null,
+      "stable_arrival_s": null,
+      "tracking_rmse_m": 0.02990260294742291,
+      "tracking_p95_m": 0.061392404785099094,
+      "tracking_max_m": 0.11513808820183691,
+      "last_healthy_goal_error_m": 9.250935372722852,
+      "final_3s_p95_goal_error_m": 9.924770636979753,
+      "goal_along_track_overshoot_m": 0.0,
+      "hold_max_deviation_m": null,
+      "actual_speed_peak_mps": 0.6467940082331677,
+      "px4_acceleration_peak_mps2": 0.4756610833461912,
+      "offboard_or_local_validity_lost": true,
+      "raw_reference_peak_speed_mps": 0.9479813712686126,
+      "raw_reference_peak_acceleration_mps2": 0.3699015763761433,
+      "sampled_reference_peak_jerk_mps3": 0.8875107626211348,
+      "tracking_saturation_fraction": 0.0,
+      "ego_completion_s": 22.83565846449258,
+      "rejected_switch_recovery": null
+    }
+  }
+}

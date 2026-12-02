@@ -1,0 +1,96 @@
+/px4ctrl:
+  ros__parameters:
+    arm_on_first_command: true
+    attitude_setpoint_topic: /fmu/in/vehicle_attitude_setpoint_v1
+    auto_takeoff_altitude_m: 0.5
+    clear_manual_yaw_topic: /px4ctrl/clear_manual_yaw
+    command_blend_sec: 0.25
+    command_timeout_sec: 0.5
+    debug_topic: /px4ctrl/debug
+    desired_state_topic: /controller/desired_state
+    entry_mode: auto_takeoff
+    gravity_mps2: 9.81
+    hover_settle_sec: 0.8
+    hover_thrust: 0.864
+    hover_velocity_tolerance_mps: 0.15
+    land_detected_timeout_sec: 2.0
+    land_on_safety_fault: true
+    local_position_fault_delay_sec: 1.0
+    local_position_timeout_sec: 0.5
+    manual_yaw_topic: /px4ctrl/manual_yaw
+    max_acceleration_mps2: 6.0
+    max_command_position_jump_m: 0.35
+    max_command_velocity_jump_mps: 1.5
+    max_ekf_reset_delta_m: 3.0
+    max_ekf_reset_heading_rad: 3.2
+    max_horizontal_jerk_mps3: 6.0
+    max_local_position_m: 100.0
+    max_local_velocity_mps: 15.0
+    max_thrust: 0.95
+    max_tilt_deg: 30.0
+    max_tracking_speed_mps: 2.8
+    max_yaw_acceleration_radps2: 0.8
+    max_yaw_rate_radps: 0.6
+    min_thrust: 0.08
+    minimum_takeoff_altitude_m: 0.25
+    minimum_tracking_altitude_m: 0.25
+    mrac_alpha: 0.08
+    mrac_beta: 4.0
+    mrac_disturbance_limit_mps2: 0.24
+    mrac_gain1_element_limit: 0.75
+    mrac_gain1_norm_limit: 0.12
+    mrac_gain2_element_limit: 0.35
+    mrac_gain2_norm_limit: 0.25
+    mrac_gamma1: 0.25
+    mrac_gamma2: 0.2
+    mrac_kappa1: 0.04
+    mrac_kappa2: 0.05
+    mrac_reference_kp:
+    - 1.05
+    - 1.05
+    - 1.15
+    mrac_reference_kv:
+    - 1.32
+    - 1.32
+    - 1.65
+    mrac_rho: 2.4
+    mrac_velocity_scale_mps: 3.0
+    offboard_control_mode_topic: /fmu/in/offboard_control_mode
+    pd_mrac_state_topic: /controller/pd_mrac_state
+    planner_jerk_limit_mps3: 2.0
+    prestream_seconds: 1.0
+    publish_rate_hz: 100.0
+    px4_land_detected_topic: /fmu/out/vehicle_land_detected
+    px4_local_position_topic: /fmu/out/vehicle_local_position_v1
+    px4_status_timeout_sec: 1.5
+    px4_status_topic: /fmu/out/vehicle_status_v4
+    qos_overrides:
+      /clock:
+        subscription:
+          depth: 1
+          durability: volatile
+          history: keep_last
+          reliability: best_effort
+      /parameter_events:
+        publisher:
+          depth: 1000
+          durability: volatile
+          history: keep_last
+          reliability: reliable
+    reference_frame: px4_local_ned
+    require_local_position_valid: true
+    require_takeover_permission: false
+    speed_limit_braking_gain: 4.0
+    start_offboard_on_first_command: true
+    start_type_description_service: true
+    stationary_hold_feedback_scale: 1.0
+    stationary_hold_horizontal_jerk_mps3: 4.0
+    status_topic: /px4ctrl/status
+    takeoff_duration_sec: 3.0
+    takeoff_tolerance_m: 0.08
+    takeover_permission_topic: /eight/takeover_allowed
+    takeover_velocity_tolerance_mps: 0.2
+    tracking_handoff_sec: 0.75
+    use_sim_time: true
+    vehicle_command_topic: /fmu/in/vehicle_command
+

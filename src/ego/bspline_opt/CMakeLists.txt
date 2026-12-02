@@ -23,7 +23,6 @@ endforeach ()
 add_library(${PROJECT_NAME} SHARED
         src/uniform_bspline.cpp
         src/bspline_optimizer.cpp
-        src/gradient_descent_optimizer.cpp
 )
 target_include_directories(${PROJECT_NAME} PUBLIC
         "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"

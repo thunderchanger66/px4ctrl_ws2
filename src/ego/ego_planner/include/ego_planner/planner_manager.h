@@ -7,7 +7,6 @@
 #include <bspline_opt/bspline_optimizer.h>
 #include <bspline_opt/quadrotor_feasibility.h>
 #include <bspline_opt/uniform_bspline.h>
-#include <traj_utils/msg/data_disp.hpp>
 #include <plan_env/grid_map.h>
 #include <traj_utils/plan_container.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -46,7 +45,7 @@ namespace ego_planner
         bool planTerminalCorrection(const Eigen::Vector3d& start_pos,
                                     const Eigen::Vector3d& start_vel,
                                     const Eigen::Vector3d& start_acc,
-                                    const Eigen::Vector3d& end_pos);
+                                    const Eigen::Vector3d& end_pos, double max_duration_sec = 60.0);
 
         void initPlanModules(rclcpp::Node::SharedPtr& node, PlanningVisualization::Ptr vis = NULL);
 
@@ -78,13 +77,18 @@ namespace ego_planner
         uint64_t next_plan_attempt_id_{0};
         int last_trajectory_id_{0};
         FeasibilityLimits feasibility_limits_;
+        double collision_map_age_{0.5};
 
         void updateTrajInfo(const UniformBspline& position_traj, const rclcpp::Time time_now);
 
     public:
-        bool collisionFree(UniformBspline& spline, double speed_bound,
+        bool planBrake(const Eigen::Vector3d& p, const Eigen::Vector3d& v, const Eigen::Vector3d& a);
+        double safePrefix(UniformBspline& spline, double begin, double end,
+                          const Eigen::Vector3d& reserve = Eigen::Vector3d::Zero());
+        bool validateCandidate(UniformBspline& spline);
+        bool collisionFree(UniformBspline& spline,
                            Eigen::Vector3d* first_rejection = nullptr);
-        bool collisionFreeWindow(UniformBspline& spline, double speed_bound, double begin, double end);
+        bool collisionFreeWindow(UniformBspline& spline, double begin, double end);
 
     private:
 

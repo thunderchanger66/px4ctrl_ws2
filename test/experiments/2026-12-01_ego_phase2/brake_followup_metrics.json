@@ -1,0 +1,70 @@
+{
+  "G": {
+    "plans": 1,
+    "accepted_plans": 1,
+    "planning_steady_ms": {
+      "p50": 0.18,
+      "p95": 0.18,
+      "p99": 0.18,
+      "max": 0.18
+    },
+    "offers": 0,
+    "server_active": 0,
+    "fsm_active": 0,
+    "server_activation_late_ms": null,
+    "first_output_late_ms": null,
+    "activation_state_position_error_m": null,
+    "activation_state_velocity_error_mps": null,
+    "preparation_ros_ms": null,
+    "normal_leads_s": [],
+    "c2": [],
+    "terminal": [],
+    "brake": [
+      "EGO_BRAKE id=2 duration=1.900 distance=0.969 acceleration_estimated=1",
+      "EGO_BRAKE timeout elapsed=2.902 position_error=0.225 speed=0.168",
+      "EGO_BRAKE_FAILED reason=vehicle did not stop at brake endpoint"
+    ],
+    "guards": [
+      "[px4ctrl_node-8] [ERROR] [1796100728.948396803] [px4ctrl]: PX4 control latched safety fault: no_safe_planner_brake"
+    ],
+    "goal_lidar_m": [
+      10.0,
+      0.0,
+      0.5
+    ],
+    "goal_ned_m": [
+      0.0004,
+      9.9895,
+      -0.4784
+    ],
+    "start_source": "/goal_pose receive time",
+    "hover_ned_m": [
+      -0.03307701647281647,
+      0.04916080832481384,
+      -0.4651619493961334
+    ],
+    "result": "failed",
+    "reference_outcome": "held away from the requested goal",
+    "flight_window_end_s": 6.297017943525923,
+    "observed_healthy_s": 7.316995345272602,
+    "position_resets_inside_window": 0,
+    "reference_stop_s": 6.297017943525923,
+    "stable_arrival_s": null,
+    "tracking_rmse_m": 0.06635006935224161,
+    "tracking_p95_m": 0.157088508479495,
+    "tracking_max_m": 0.1657562751664885,
+    "last_healthy_goal_error_m": 7.522328693585335,
+    "final_3s_p95_goal_error_m": 8.402953914242694,
+    "goal_along_track_overshoot_m": 0.0,
+    "hold_max_deviation_m": 0.14769710900577174,
+    "actual_speed_peak_mps": 1.0161938662357033,
+    "px4_acceleration_peak_mps2": 1.376864965203504,
+    "offboard_or_local_validity_lost": true,
+    "raw_reference_peak_speed_mps": 0.932037987037827,
+    "raw_reference_peak_acceleration_mps2": 0.8158827745925951,
+    "sampled_reference_peak_jerk_mps3": 2.2232327540716303,
+    "tracking_saturation_fraction": 0.0,
+    "emergency_trigger_source": "bag",
+    "emergency_actual_stop": null
+  }
+}

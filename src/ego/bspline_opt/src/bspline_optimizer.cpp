@@ -1,5 +1,4 @@
 #include "bspline_opt/bspline_optimizer.h"
-#include "bspline_opt/gradient_descent_optimizer.h"
 
 namespace ego_planner
 {
@@ -1602,6 +1601,7 @@ namespace ego_planner
         int iter_count = 0;
         do
         {
+            flag_safe = true;
             lbfgs::lbfgs_parameter_t lbfgs_params;
             lbfgs::lbfgs_load_default_parameters(&lbfgs_params);
             lbfgs_params.mem_size = 16;
@@ -1625,26 +1625,21 @@ namespace ego_planner
 
             // 使用优化后的控制点创建新的轨迹
             UniformBspline traj = UniformBspline(cps_.points, 3, bspline_interval_);
-            double tm, tmp;
-            traj.getTimeSpan(tm, tmp);
-            double t_step = (tmp - tm) / ((traj.evaluateDeBoorT(tmp) - traj.evaluateDeBoorT(tm)).norm() / grid_map_->
-                getResolution()); // Step size is defined as the maximum size that can passes throgth every gird.
-            for (double t = tm; t < tmp * 2 / 3; t += t_step)
+            auto velocity = traj.getDerivative();
+            const double speed = velocity.getControlPoint().colwise().norm().maxCoeff();
+            const double duration = traj.getTimeSum();
+            const double step = std::min(0.05, 0.25 * grid_map_->getResolution() / std::max(1e-4, speed));
+            if (!std::isfinite(duration) || duration <= 0.0 || !std::isfinite(speed) || duration / step > 20000)
+                flag_safe = false;
+            else
             {
-                if (grid_map_->getInflateOccupancy(traj.evaluateDeBoorT(t)))
-                {
-                    // cout << "Refined traj hit_obs, t=" << t << " P=" << traj.evaluateDeBoorT(t).transpose() << endl;
-
-                    // 将ref_pts存储为矩阵形式
-                    Eigen::MatrixXd ref_pts(ref_pts_.size(), 3);
-                    for (size_t i = 0; i < ref_pts_.size(); i++)
+                const int samples = std::max(1, static_cast<int>(std::ceil(duration / step)));
+                for (int sample = 0; sample <= samples; ++sample)
+                    if (grid_map_->getInflateOccupancy(traj.evaluateDeBoorT(duration * sample / samples)) != 0)
                     {
-                        ref_pts.row(i) = ref_pts_[i].transpose();
+                        flag_safe = false;
+                        break;
                     }
-
-                    flag_safe = false;
-                    break;
-                }
             }
 
             // 如果存在碰撞则调整参数并重新迭代
@@ -1653,7 +1648,7 @@ namespace ego_planner
 
             iter_count++;
         }
-        while (!flag_safe && iter_count <= 0);
+        while (!flag_safe && iter_count < 3);
 
         lambda4_ = origin_lambda4;
 

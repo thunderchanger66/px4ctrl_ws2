@@ -1,0 +1,100 @@
+{
+  "tracking": {
+    "goal_lidar_m": [
+      10.0,
+      0.0,
+      0.5
+    ],
+    "goal_ned_m": [
+      0.0001,
+      9.995,
+      -0.4102
+    ],
+    "start_source": "/goal_pose receive time",
+    "hover_ned_m": [
+      -0.030412707477808,
+      0.05833631008863449,
+      -0.40970537066459656
+    ],
+    "result": "settled",
+    "reference_outcome": "held requested goal",
+    "flight_window_end_s": 12.042950112960344,
+    "observed_healthy_s": 25.122967294985703,
+    "position_resets_inside_window": 0,
+    "reference_stop_s": 12.56299660599139,
+    "stable_arrival_s": 12.042950112960344,
+    "tracking_rmse_m": 0.04841701190765932,
+    "tracking_p95_m": 0.09089194811945815,
+    "tracking_max_m": 0.09936960114892776,
+    "last_healthy_goal_error_m": 0.01244948203453,
+    "final_3s_p95_goal_error_m": 0.023928061293190295,
+    "goal_along_track_overshoot_m": 0.022075561257494717,
+    "hold_max_deviation_m": 0.05393835525647447,
+    "actual_speed_peak_mps": 1.0540325921899951,
+    "px4_acceleration_peak_mps2": 0.748782302115844,
+    "offboard_or_local_validity_lost": false
+  },
+  "timing": {
+    "/drone_0_planning/pos_cmd": {
+      "samples": 1203,
+      "observed_hz": 100.00031025220004,
+      "period_p95_ms": 10.031727987993122,
+      "receive_age_median_ms": 0.050502258869045136,
+      "receive_age_p95_ms": 0.07947517891047082
+    },
+    "/controller/desired_state": {
+      "samples": 1203,
+      "observed_hz": 100.00301988562718,
+      "period_p95_ms": 10.124996888974813,
+      "receive_age_median_ms": 0.2713612155318401,
+      "receive_age_p95_ms": 0.38487175247574607
+    },
+    "/fmu/out/vehicle_local_position_v1": {
+      "samples": 602,
+      "observed_hz": 50.00009441250899,
+      "period_p95_ms": 20.030261254767368
+    },
+    "/fastlio2/lio_odom": {
+      "samples": 120,
+      "observed_hz": 9.989147702382029,
+      "period_p95_ms": 103.1840113721266,
+      "receive_age_median_ms": 15.324773916455925,
+      "receive_age_p95_ms": 29.60694577643359
+    },
+    "/px4ctrl/debug": {
+      "samples": 1203,
+      "observed_hz": 100.00009783860338,
+      "period_p95_ms": 10.059866973634435,
+      "receive_age_median_ms": 0.12024064109539268,
+      "receive_age_p95_ms": 0.17967899339979
+    }
+  },
+  "trajectory_ids": [
+    1
+  ],
+  "reference_lateral_m": {
+    "rms": 4.247085200059096e-18,
+    "p95": 8.177469565864783e-18,
+    "max": 1.5192092917081936e-17
+  },
+  "px4_lateral_m": {
+    "rms": 0.03724072179568448,
+    "p95": 0.08446058525471603,
+    "max": 0.09908775488960812
+  },
+  "fastlio_lateral_m": {
+    "rms": 0.051378187884147296,
+    "p95": 0.1103787913888212,
+    "max": 0.122822460525786
+  },
+  "controller_lateral_error_m": {
+    "rms": 0.037242730620428904,
+    "p95": 0.08453747823771207,
+    "max": 0.09909394165179693
+  },
+  "adapter_same_stamp_translation_error_m": {
+    "rms": 5.452908908223277e-05,
+    "p95": 5.452908908252449e-05,
+    "max": 5.452908908252449e-05
+  }
+}

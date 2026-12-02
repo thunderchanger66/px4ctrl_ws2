@@ -69,6 +69,9 @@ public:
     {
       throw std::invalid_argument("invalid PD-MRAC parameters");
     }
+    lyapunov_position_ = 0.5 * parameters_.kp.cwiseInverse();
+    lyapunov_velocity_ = ((1.0 + parameters_.kp.cwiseInverse().array()) /
+      (4.0 * parameters_.kp.array() / parameters_.kv.array())).matrix();
     reset(Vector3::Zero(), Vector3::Zero());
   }
 
@@ -80,6 +83,13 @@ public:
     gain1_.setZero();
     gain2_.setZero();
     filtered_error_.setZero();
+  }
+
+  void fadeMotionGains(double dt)
+  {
+    const double retention = std::exp(-dt / 0.18);
+    gain1_ *= retention;
+    gain2_ *= retention;
   }
 
   Output update(
@@ -108,23 +118,11 @@ public:
     const State error_rate = -parameters_.beta * filtered_error_ + error;
     if (dt > 0.0) filtered_error_ += error_rate * dt;
 
-    Vector3 lyapunov_error;
-    for (int axis = 0; axis < 3; ++axis) {
-      const double p12 = 1.0 / (2.0 * parameters_.kp(axis));
-      const double p22 = (1.0 + 1.0 / parameters_.kp(axis)) /
-        (2.0 * (2.0 * parameters_.kp(axis) / parameters_.kv(axis)));
-      lyapunov_error(axis) = p12 * error(axis) + p22 * error(axis + 3);
-    }
-
-    const State trend_error = error + parameters_.alpha * parameters_.beta * error_rate;
-    Vector3 trend_lyapunov_error;
-    for (int axis = 0; axis < 3; ++axis) {
-      const double p12 = 1.0 / (2.0 * parameters_.kp(axis));
-      const double p22 = (1.0 + 1.0 / parameters_.kp(axis)) /
-        (2.0 * (2.0 * parameters_.kp(axis) / parameters_.kv(axis)));
-      trend_lyapunov_error(axis) =
-        p12 * trend_error(axis) + p22 * trend_error(axis + 3);
-    }
+    const auto project = [this](const State & e) -> Vector3 {
+      return lyapunov_position_.cwiseProduct(e.head<3>()) +
+        lyapunov_velocity_.cwiseProduct(e.tail<3>());
+    };
+    const Vector3 lyapunov_error = project(error);
 
     Regressor phi;
     const double velocity_scale = parameters_.velocity_scale_mps;
@@ -136,6 +134,8 @@ public:
     phi(0) = 1.0;
 
     if (adaptation_enabled && dt > 0.0) {
+      const Vector3 trend_lyapunov_error =
+        project(error + parameters_.alpha * parameters_.beta * error_rate);
       gain1_ += (-trend_lyapunov_error * error.transpose() / parameters_.gamma1 -
         parameters_.kappa1 * gain1_) * dt;
       gain2_ += (-trend_lyapunov_error * phi.transpose() / parameters_.gamma2 -
@@ -181,6 +181,7 @@ private:
   }
 
   Parameters parameters_;
+  Vector3 lyapunov_position_, lyapunov_velocity_;
   Gain1 gain1_{Gain1::Zero()};
   Gain2 gain2_{Gain2::Zero()};
   State filtered_error_{State::Zero()};

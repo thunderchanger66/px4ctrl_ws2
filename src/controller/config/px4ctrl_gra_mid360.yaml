@@ -7,7 +7,6 @@ px4ctrl:
     reference_frame: px4_local_ned
     desired_state_topic: /controller/desired_state
     px4_status_topic: /fmu/out/vehicle_status_v4
-    px4_attitude_topic: /fmu/out/vehicle_attitude
     px4_local_position_topic: /fmu/out/vehicle_local_position_v1
     px4_land_detected_topic: /fmu/out/vehicle_land_detected
     offboard_control_mode_topic: /fmu/in/offboard_control_mode
@@ -35,7 +34,7 @@ px4ctrl:
     speed_limit_braking_gain: 4.0
     max_horizontal_jerk_mps3: 6.0
     stationary_hold_horizontal_jerk_mps3: 4.0
-    stationary_hold_feedback_scale: 1.5
+    stationary_hold_feedback_scale: 1.0
     require_local_position_valid: true
     max_local_position_m: 100.0
     max_local_velocity_mps: 15.0
@@ -57,7 +56,7 @@ px4ctrl:
     max_yaw_acceleration_radps2: 0.8
     mrac_reference_kp: [1.05, 1.05, 1.15]
     mrac_reference_kv: [1.32, 1.32, 1.65]
-    mrac_rho: 4.5
+    mrac_rho: 2.4
     mrac_gamma1: 0.25
     mrac_gamma2: 0.20
     mrac_alpha: 0.08

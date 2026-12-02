@@ -8,6 +8,7 @@ from nav_msgs.msg import Odometry
 from px4_msgs.msg import VehicleLocalPosition
 from quadrotor_msgs.msg import PositionCommand
 from rclpy.node import Node
+from rcl_interfaces.msg import SetParametersResult
 from rclpy.executors import ExternalShutdownException
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
@@ -27,9 +28,14 @@ class EgoPositionCommandAdapter(Node):
         self.declare_parameter('target_frame', 'px4_local_ned')
         self.declare_parameter('alignment_stationary_speed_mps', 0.20)
         self.declare_parameter('state_timeout_sec', 0.50)
-        self.declare_parameter('max_reference_acceleration_mps2', 3.0)
-        self.declare_parameter('max_reference_jerk_mps3', 30.0)
-        self.declare_parameter('acceleration_preview_sec', 0.0)
+        self.acceleration_limit = self.declare_parameter('max_reference_acceleration_mps2', 1.8).value
+        self.jerk_limit = self.declare_parameter('max_reference_jerk_mps3', 5.0).value
+        if not all(math.isfinite(v) and v > 0 for v in (self.acceleration_limit, self.jerk_limit)):
+            raise ValueError('Invalid reference acceleration or jerk limit')
+        protected = {'max_reference_acceleration_mps2', 'max_reference_jerk_mps3', 'source_frame', 'target_frame'}
+        self.add_on_set_parameters_callback(lambda changes: SetParametersResult(
+            successful=all(param.name not in protected for param in changes),
+            reason='Restart bringup to change the reference contract'))
 
         self.rotation = ((0.0, 1.0, 0.0),
                          (1.0, 0.0, 0.0),
@@ -44,13 +50,10 @@ class EgoPositionCommandAdapter(Node):
         self.alignment_diag_counter = 0
         self.last_reset_counters = None
         self.last_px4_stamp = 0
+        self.rollback_candidate_us = 0
         self.last_command_stamp_ns = 0
         self.last_logged_trajectory_id = None
         self.last_reference_acceleration = None
-        self.last_reference_acceleration_stamp_ns = None
-        self.last_raw_reference_acceleration = None
-        self.last_raw_reference_acceleration_stamp_ns = None
-        self.filtered_reference_jerk = None
 
         self.publisher = self.create_publisher(
             DesiredState, self.get_parameter('desired_state_topic').value, 20)
@@ -95,8 +98,17 @@ class EgoPositionCommandAdapter(Node):
         self.try_align()
 
     def local_position_callback(self, msg):
-        if msg.timestamp <= self.last_px4_stamp:
+        if not msg.timestamp:
             return
+        if msg.timestamp <= self.last_px4_stamp:
+            previous = self.rollback_candidate_us
+            self.rollback_candidate_us = 0
+            if self.last_px4_stamp - msg.timestamp < 250_000:
+                return
+            if not previous or not 0 < msg.timestamp - previous <= 150_000:
+                self.rollback_candidate_us = msg.timestamp
+                return
+        self.rollback_candidate_us = 0
         self.last_px4_stamp = msg.timestamp
         counters = (msg.xy_reset_counter, msg.z_reset_counter)
         if self.translation is not None and self.last_reset_counters is not None:
@@ -202,58 +214,24 @@ class EgoPositionCommandAdapter(Node):
         position = self.transform_vector(msg.position)
         velocity = self.transform_vector(msg.velocity)
         acceleration = self.transform_vector(msg.acceleration)
-        acceleration_limit = float(self.get_parameter(
-            'max_reference_acceleration_mps2').value)
-        jerk_limit = float(self.get_parameter('max_reference_jerk_mps3').value)
-        preview_sec = float(self.get_parameter('acceleration_preview_sec').value)
-        if not (math.isfinite(acceleration_limit) and acceleration_limit > 0.0 and
-                math.isfinite(jerk_limit) and jerk_limit > 0.0 and
-                math.isfinite(preview_sec) and 0.0 <= preview_sec <= 0.5):
-            self.publish_status('invalid_reference_acceleration_limits_or_preview')
+        raw_acceleration = acceleration
+        if not all(math.isfinite(v) for v in position + velocity + raw_acceleration + (msg.yaw, msg.yaw_dot)):
             return
-
-        # Optional acceleration preview approximates a short look-ahead from
-        # the bounded derivative of the EGO acceleration command. It is off by
-        # default and clamped by the same reference jerk/acceleration limits.
-        raw_acceleration = tuple(float(value) for value in acceleration)
-        if (preview_sec > 0.0 and self.last_raw_reference_acceleration is not None and
-                self.last_raw_reference_acceleration_stamp_ns is not None):
-            dt = (stamp_ns - self.last_raw_reference_acceleration_stamp_ns) * 1e-9
-            if 0.005 <= dt <= 0.2:
-                jerk = tuple((raw_acceleration[i] - self.last_raw_reference_acceleration[i]) / dt
-                             for i in range(3))
-                jerk_norm = math.sqrt(sum(value * value for value in jerk))
-                if jerk_norm > jerk_limit and jerk_norm > 1e-9:
-                    jerk = tuple(value * jerk_limit / jerk_norm for value in jerk)
-                if self.filtered_reference_jerk is None:
-                    self.filtered_reference_jerk = jerk
-                else:
-                    self.filtered_reference_jerk = tuple(
-                        0.5 * old + 0.5 * new
-                        for old, new in zip(self.filtered_reference_jerk, jerk))
-                acceleration = tuple(
-                    raw_acceleration[i] + preview_sec * self.filtered_reference_jerk[i]
-                    for i in range(3))
-        self.last_raw_reference_acceleration = raw_acceleration
-        self.last_raw_reference_acceleration_stamp_ns = stamp_ns
+        dt = (stamp_ns - self.last_command_stamp_ns) * 1e-9
         acceleration_norm = math.sqrt(sum(value * value for value in acceleration))
-        if acceleration_norm > acceleration_limit:
-            scale = acceleration_limit / acceleration_norm
+        if acceleration_norm > self.acceleration_limit:
+            scale = self.acceleration_limit / acceleration_norm
             acceleration = tuple(float(value * scale) for value in acceleration)
-        if self.last_reference_acceleration is not None and \
-                self.last_reference_acceleration_stamp_ns is not None:
-            dt = (stamp_ns - self.last_reference_acceleration_stamp_ns) * 1e-9
-            if 0.0 < dt <= 0.2:
-                delta = tuple(acceleration[i] - self.last_reference_acceleration[i]
-                              for i in range(3))
-                delta_norm = math.sqrt(sum(value * value for value in delta))
-                max_delta = jerk_limit * dt
-                if delta_norm > max_delta and delta_norm > 1e-9:
-                    scale = max_delta / delta_norm
-                    acceleration = tuple(float(self.last_reference_acceleration[i] +
-                                                delta[i] * scale) for i in range(3))
+        if self.last_reference_acceleration is not None and 0.0 < dt <= 0.2:
+            delta = tuple(acceleration[i] - self.last_reference_acceleration[i]
+                          for i in range(3))
+            delta_norm = math.sqrt(sum(value * value for value in delta))
+            max_delta = self.jerk_limit * dt
+            if delta_norm > max_delta and delta_norm > 1e-9:
+                scale = max_delta / delta_norm
+                acceleration = tuple(float(self.last_reference_acceleration[i] +
+                                            delta[i] * scale) for i in range(3))
         self.last_reference_acceleration = tuple(float(value) for value in acceleration)
-        self.last_reference_acceleration_stamp_ns = stamp_ns
         position = tuple(float(position[i] + self.translation[i]) for i in range(3))
         values = position + velocity + acceleration + (msg.yaw, msg.yaw_dot)
         if not all(math.isfinite(value) for value in values):
@@ -282,7 +260,7 @@ class EgoPositionCommandAdapter(Node):
                 f'velocity_ned={tuple(round(v, 4) for v in velocity)} '
                 f'acceleration_raw_ned={tuple(round(v, 4) for v in raw_acceleration)} '
                 f'acceleration_applied_ned={tuple(round(v, 4) for v in acceleration)} '
-                f'preview_sec={preview_sec:.3f} yaw_ned={yaw:.4f} yaw_rate_ned={yaw_rate:.4f}')
+                f'yaw_ned={yaw:.4f} yaw_rate_ned={yaw_rate:.4f}')
             self.last_logged_trajectory_id = msg.trajectory_id
         self.publisher.publish(out)
         self.last_command_stamp_ns = stamp_ns

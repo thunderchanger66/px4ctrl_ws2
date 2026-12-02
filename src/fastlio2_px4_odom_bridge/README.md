@@ -8,15 +8,15 @@ or change PX4 EKF parameters.
 Build and run after sourcing the `px4_msgs` overlay:
 
 ```bash
-cd /home/thunder/GRA_1/plan_ws
-colcon build --symlink-install --packages-select fastlio2_px4_odom_bridge
+cd ~/GRA_1/px4ctrl_ws2
+colcon build --symlink-install --packages-up-to fastlio2_px4_odom_bridge
 source install/setup.bash
 ros2 launch fastlio2_px4_odom_bridge fastlio2_px4_odom_bridge.launch.py
 ```
 
-The existing PX4 `bringup.launch.py` starts this node by default alongside
-`px4_bridge`. Disable it with `start_odom_bridge:=false`, or override its
-configuration with `odom_bridge_params:=/path/to/file.yaml`.
+`controller bringup.launch.py` already starts this node with the calibrated MID-360 SITL configuration.
+Use the standalone launch only for isolated bridge diagnostics.
+
 
 PX4 parameter changes are separate from starting this ROS node. The repository's
 Gazebo SITL launch injects its own parameter defaults when PX4 starts
@@ -51,11 +51,15 @@ Important assumptions and follow-up work:
   about X. Real hardware must use its measured IMU/body-to-FRD rotation.
 * The node rejects an odometry message unless `header.frame_id` is `lidar`.
   It does not use TF to silently transform data.
-* The bridge uses `/fmu/out/vehicle_local_position_v1` to estimate the constant
-  PX4/ROS clock offset. `VehicleOdometry.timestamp` is the current PX4 time and
-  `timestamp_sample` preserves the mapped FAST-LIO sensor sample time. Keep the
+* The bridge uses `/fmu/out/vehicle_local_position_v1` to estimate the
+  PX4/ROS clock rate and anchor. When the rate changes, the estimate advances
+  from its previous anchor before applying a bounded correction for DDS receipt
+  jitter. `VehicleOdometry.timestamp` is the latest received PX4
+  time and `timestamp_sample` preserves the mapped FAST-LIO sensor sample time. Keep the
   PX4 time source alive and verify the resulting delay and EV innovations for
-  the target firmware.
+  the target firmware. If XRCE resets its clock offset, the bridge waits for
+  increasing feedback in the new time range, then rebuilds the timestamp mapping
+  without resetting the spatial alignment.
 * With `align_to_px4_local_origin: true` the bridge estimates translation once
   at startup. With `false` it uses `transform_translation` verbatim, so supply
   the calibrated NED offset when the origins differ.

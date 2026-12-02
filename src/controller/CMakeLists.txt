@@ -29,8 +29,6 @@ ament_target_dependencies(px4ctrl_node
   geometry_msgs px4_msgs rclcpp std_msgs)
 
 install(TARGETS px4ctrl_node DESTINATION lib/${PROJECT_NAME})
-install(PROGRAMS scripts/offboard_thrust_probe.py
-  DESTINATION lib/${PROJECT_NAME} RENAME offboard_thrust_probe)
 install(PROGRAMS scripts/ego_position_command_adapter.py
   DESTINATION lib/${PROJECT_NAME} RENAME ego_position_command_adapter)
 install(PROGRAMS scripts/manual_goal.py
@@ -41,6 +39,10 @@ install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_reference_lead test/test_reference_lead.cpp)
+  target_include_directories(test_reference_lead PRIVATE include)
+  target_link_libraries(test_reference_lead Eigen3::Eigen)
   ament_add_pytest_test(test_controller_integration
     test/test_controller_integration.py TIMEOUT 60)
 endif()

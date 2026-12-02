@@ -4,3 +4,12 @@ install
 log
 __pycache__
 .pytest_cache
+
+# Keep reproducible summaries in Git; raw flight captures stay local.
+/test/experiments/**/rosbag/
+/test/experiments/**/*.mcap
+/test/experiments/**/*.db3
+/test/experiments/**/*.db3-*
+/test/experiments/**/*.ulg
+/test/experiments/**/*.log
+/test/experiments/**/*.stderr

@@ -9,15 +9,16 @@ import rclpy
 from px4_msgs.msg import EstimatorStatusFlags, VehicleLocalPosition
 from rclpy.node import Node
 from rclpy.executors import ExternalShutdownException
-from rclpy.qos import QoSProfile, ReliabilityPolicy
-from std_msgs.msg import String
+from rclpy.duration import Duration
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from std_msgs.msg import Bool, String
 
 from controller.msg import DesiredState
 
 
 class Takeoff(Node):
     def __init__(self, altitude, velocity_tolerance, require_ev_fusion=False,
-                 ev_ready_seconds=1.0, use_sim_time=True):
+                 ev_ready_seconds=1.0, use_sim_time=True, notify_planner=False):
         super().__init__('controller_takeoff', parameter_overrides=[
             rclpy.parameter.Parameter('use_sim_time', value=use_sim_time)])
         self.altitude = altitude
@@ -42,6 +43,9 @@ class Takeoff(Node):
             EstimatorStatusFlags, '/fmu/out/estimator_status_flags',
             self.estimator_status_callback,
             QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT))
+        self.ready_pub = (self.create_publisher(Bool, '/px4ctrl/takeoff_ready',
+                           QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+                          if notify_planner else None)
         self.timer = self.create_timer(0.05, self.publish_reference)
 
     def position_callback(self, msg):
@@ -105,7 +109,7 @@ class Takeoff(Node):
         controller_tracking = self.status == 'state_tracking' or self.status.startswith('tracking_')
         if altitude_reached and speed <= self.velocity_tolerance and controller_tracking:
             if self.stable_since is None:
-                self.stable_since = time.monotonic()
+                self.stable_since = now
         else:
             self.stable_since = None
 
@@ -118,6 +122,8 @@ def main(args=None):
                         help='settling speed limit in m/s (default: 0.15)')
     parser.add_argument('--wait-timeout', type=float, default=45.0,
                         help='wall-clock timeout in seconds (default: 45)')
+    parser.add_argument('--notify-planner', action='store_true',
+                        help='release the EGO startup gate after takeoff setpoints stop')
     parser.add_argument('--require-ev-fusion', action='store_true',
                         help='wait for PX4 external-vision position, height, and velocity fusion')
     parser.add_argument('--ev-ready-seconds', type=float, default=1.0,
@@ -134,7 +140,7 @@ def main(args=None):
     rclpy.init()
     node = Takeoff(options.altitude, options.velocity_tolerance,
                    options.require_ev_fusion, options.ev_ready_seconds,
-                   options.use_sim_time == 'true')
+                   options.use_sim_time == 'true', options.notify_planner)
     deadline = time.monotonic() + options.wait_timeout
     try:
         while rclpy.ok() and time.monotonic() < deadline:
@@ -146,7 +152,16 @@ def main(args=None):
                 if not rclpy.ok():
                     return 0
                 raise
-            if node.stable_since is not None and time.monotonic() - node.stable_since >= 0.8:
+            if node.stable_since is not None and (node.get_clock().now() - node.stable_since).nanoseconds >= 800_000_000:
+                if node.ready_pub is not None:
+                    if node.ready_pub.get_subscription_count() == 0:
+                        continue
+                    # Cancel before releasing the gate: the adapter and takeoff
+                    # helper both write DesiredState, but never at the same time.
+                    node.timer.cancel()
+                    node.ready_pub.publish(Bool(data=True))
+                    if not node.ready_pub.wait_for_all_acked(Duration(seconds=1.0)):
+                        raise RuntimeError('EGO did not acknowledge takeoff readiness')
                 print(f'PX4Ctrl takeoff complete: climbed {options.altitude:g} m and settled.')
                 return 0
         raise RuntimeError(

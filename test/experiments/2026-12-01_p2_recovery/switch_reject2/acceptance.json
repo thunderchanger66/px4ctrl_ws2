@@ -1,0 +1,118 @@
+{
+  "switch_reject": {
+    "pass": false,
+    "checks": {
+      "runner": true,
+      "profile": true,
+      "no_process_crash": true,
+      "active_splines": true,
+      "reference_envelope": true,
+      "arrived": false,
+      "healthy_offboard": true,
+      "final_error": false,
+      "actual_speed_headroom": true,
+      "actual_acceleration_headroom": true,
+      "unsaturated": true,
+      "post_arrival_hold": false,
+      "tracking_rmse_m": true,
+      "tracking_p95_m": true,
+      "stable_arrival_s": false,
+      "ego_completion_s": false,
+      "candidate_rejected_by_new_map": false,
+      "old_trajectory_safe_prefix_retained": false,
+      "no_brake_fault": false,
+      "eventual_goal_settled": false
+    },
+    "evidence": {
+      "goal_sim_sec": 20.899562782120444,
+      "active_ids": [
+        1,
+        2
+      ],
+      "missing_active_splines": [],
+      "certified_reference_vaj": [
+        0.9682066745687937,
+        0.6897339247908219,
+        0.759001586032044
+      ],
+      "feedback_count": 1800,
+      "post_goal_offboard_valid": true,
+      "post_goal_speed_peak_mps": 1.0293783728196348,
+      "profile_source": "ROS parameter service",
+      "plans": 4,
+      "accepted_plans": 2,
+      "planning_steady_ms": {
+        "p50": 0.484,
+        "p95": 3.689849999999999,
+        "p99": 4.0955699999999995,
+        "max": 4.197
+      },
+      "offers": 1,
+      "server_active": 0,
+      "fsm_active": 0,
+      "server_activation_late_ms": null,
+      "first_output_late_ms": null,
+      "activation_state_position_error_m": null,
+      "activation_state_velocity_error_mps": null,
+      "preparation_ros_ms": {
+        "p50": 1.0,
+        "p95": 1.0,
+        "p99": 1.0,
+        "max": 1.0
+      },
+      "normal_leads_s": [
+        "0.200"
+      ],
+      "c2": [
+        "EGO_C2 id=3 mode=direct dp=0.000000000 dv=0.000000000 da=0.000000000"
+      ],
+      "terminal": [],
+      "brake": [
+        "EGO_BRAKE_FAILED reason=no verified stopping trajectory"
+      ],
+      "guards": [
+        "[px4ctrl_node-8] [ERROR] [1796130973.318386086] [px4ctrl]: PX4 control latched safety fault: no_safe_planner_brake"
+      ],
+      "brake_result": "fault_escalated",
+      "goal_lidar_m": [
+        10.0,
+        0.0,
+        0.5
+      ],
+      "goal_ned_m": [
+        -0.0008,
+        9.9896,
+        -0.4847
+      ],
+      "start_source": "/goal_pose receive time",
+      "hover_ned_m": [
+        -0.049868009984493256,
+        0.012501202523708344,
+        -0.46993520855903625
+      ],
+      "result": "failed",
+      "reference_outcome": "no stationary reference at end of healthy segment",
+      "flight_window_end_s": 5.244442794809455,
+      "observed_healthy_s": 5.244442794809455,
+      "position_resets_inside_window": 0,
+      "reference_stop_s": null,
+      "stable_arrival_s": null,
+      "tracking_rmse_m": 0.059643239319482524,
+      "tracking_p95_m": 0.09054268995926104,
+      "tracking_max_m": 0.09431242774976724,
+      "last_healthy_goal_error_m": 7.478829678434702,
+      "final_3s_p95_goal_error_m": 9.304077439012016,
+      "goal_along_track_overshoot_m": 0.0,
+      "hold_max_deviation_m": null,
+      "actual_speed_peak_mps": 0.966661395480291,
+      "px4_acceleration_peak_mps2": 0.4825119170600638,
+      "offboard_or_local_validity_lost": true,
+      "raw_reference_peak_speed_mps": 0.9117522332952875,
+      "raw_reference_peak_acceleration_mps2": 0.6896833243838174,
+      "sampled_reference_peak_jerk_mps3": 0.7590015860323185,
+      "tracking_saturation_fraction": 0.0,
+      "ego_completion_s": null,
+      "rejected_switch_recovery": null
+    }
+  }
+}

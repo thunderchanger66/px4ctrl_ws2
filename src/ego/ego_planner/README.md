@@ -4,7 +4,7 @@
 
 ## Current PX4Ctrl SITL path
 
-`px4ctrl/bringup.launch.py` includes `single_uav_gazebo.launch.py`, which starts `ego_planner_node`, `traj_server`, and the MID-360 frame transforms. PX4/Gazebo and FAST-LIO/PGO remain separate processes.
+`controller bringup.launch.py` starts `ego_planner_node`, `traj_server`, and the MID-360 frame transforms. PX4/Gazebo and FAST-LIO2 remain separate processes. PGO is optional for visualization.
 
 The active interfaces are:
 
@@ -17,21 +17,17 @@ The active interfaces are:
 
 The PX4Ctrl bringup adapts position commands from `lidar` into PX4 local NED. EGO itself remains in the FAST-LIO local frame.
 
-## Launches and optional capabilities
+## Planning and safety
 
-`advanced_param.launch.py` starts the planner node and exposes the map, dynamic limits, collision clearance, and optimizer parameters. `single_uav_gazebo.launch.py` supplies the current single-vehicle SITL defaults. `rviz.launch.py` loads `single_drone.rviz`.
+`controller/config/ego_mid360.yaml` is the single planner configuration. The fixed-lead CV predictor schedules C² handovers with separate checks against measured motion. A bounded corridor check verifies the current inflated map again before activation and monitors the endpoint even after arrival. The map is a rolling LiDAR occupancy estimate, not proof of visibility or a moving-object predictor.
 
-The EGO message types retain swarm-trajectory interfaces, but this workspace is configured for a single UAV. Dynamic obstacles are represented by the live LiDAR occupancy map; the unused dynamic-object prediction node and its optimizer hook were removed because the hook was never enabled in the active planner. This build does not predict moving-object trajectories.
+The brake branch accepts a finite stop only after verifying feasibility and an extra tracking corridor. It monitors that corridor and measured stopping; missing data, loss of clearance, or failure to stop escalates through the existing PX4Ctrl fault handling. Its bounds are calibrated for the current SITL setup.
 
-
-## EGO feasibility profile
-
-The default launch profile is `config/legacy_norm.yaml`, which retains the
-current spherical derivative limits. For simulation-only quadrotor-envelope
-experiments, launch with
-`ego_feasibility_profile:=<ego_planner share>/config/quadrotor_sitl.yaml`.
-The optional profile uses the configured normalized PX4 thrust approximation,
-a conservative 25 degree planning tilt, and the same controller/manager speed,
-acceleration, and jerk limits. It does not alter PX4Ctrl or claim hardware
-calibration. The numerical validation tolerance is separate from optimizer
-feasibility tolerance and safety reserves.
+Ordinary goals use EGO Rebound planning even in clear space. There is no direct
+cruise bypass. The separate terminal correction runs only after sustained low
+speed (or as the checked fallback for a short goal EGO cannot fit). It preserves
+the measured entry position and velocity and ends at zero velocity and
+acceleration. Its upper bounds are 0.20 m/s, 0.25 m/s² and 0.65 m/s³, further
+limited by the regular profile. The planner validates the complete spline in
+the current inflated map. Automatic heading holds for splines whose entire
+horizontal control polygon stays within 0.30 m of its first point.

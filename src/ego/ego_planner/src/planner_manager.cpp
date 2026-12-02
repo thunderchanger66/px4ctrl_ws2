@@ -1,3 +1,6 @@
+#include <ego_planner/terminal_motion.h>
+#include <ego_planner/swept_volume.h>
+#include <ego_planner/trajectory_boundary.h>
 #include <ego_planner/planner_manager.h>
 #include <memory>
 #include <thread>
@@ -25,7 +28,6 @@ namespace ego_planner
         node->declare_parameter("manager/planning_horizon", 5.0);
         node->declare_parameter("manager/use_distinctive_trajs", false);
         node->declare_parameter("manager/drone_id", -1);
-        node->declare_parameter("feasibility/mode", "legacy_norm");
         node->declare_parameter("feasibility/v_up_max", 1.0);
         node->declare_parameter("feasibility/v_down_max", 1.0);
         node->declare_parameter("feasibility/enforce_total_speed", true);
@@ -45,14 +47,8 @@ namespace ego_planner
         node->get_parameter("manager/planning_horizon", pp_.planning_horizen_);
         node->get_parameter("manager/use_distinctive_trajs", pp_.use_distinctive_trajs);
         node->get_parameter("manager/drone_id", pp_.drone_id);
-        std::string feasibility_mode;
-        node->get_parameter("feasibility/mode", feasibility_mode);
-        if (feasibility_mode == "legacy_norm")
-            feasibility_limits_.mode = FeasibilityMode::legacy_norm;
-        else if (feasibility_mode == "quadrotor")
-            feasibility_limits_.mode = FeasibilityMode::quadrotor;
-        else
-            throw std::invalid_argument("feasibility/mode must be legacy_norm or quadrotor");
+        collision_map_age_ = node->get_parameter("replan/max_map_age_sec").as_double();
+        feasibility_limits_.mode = FeasibilityMode::quadrotor;
         feasibility_limits_.legacy_velocity_max = pp_.max_vel_;
         feasibility_limits_.legacy_acceleration_max = pp_.max_acc_;
         feasibility_limits_.legacy_jerk_max = pp_.max_jerk_;
@@ -128,7 +124,7 @@ namespace ego_planner
         const char* rejection_reason = "planning_failure";
         bool plan_accepted = false;
         const int trajectory_id_before = local_data_.traj_id_;
-        const char* profile_name = feasibility_limits_.mode == FeasibilityMode::quadrotor ? "quadrotor" : "legacy_norm";
+        constexpr const char* profile_name = "quadrotor";
         struct PlanAttemptSummary
         {
             rclcpp::Logger logger;
@@ -223,9 +219,12 @@ namespace ego_planner
                 PolynomialTraj gl_traj;
 
                 double dist = (start_pt - local_target_pt).norm();
-                // Seed with the rest-to-rest quintic peak bounds. The final
-                // derivative check also covers nonzero entry and exit states.
-                const double time = std::max({0.6, 1.875 * dist / pp_.max_vel_,
+                // Do not budget a full stop at an already moving boundary.
+                // This only seeds the optimiser; retiming and certification still gate publication.
+                const Eigen::Vector3d direction_to_goal = (local_target_pt - start_pt) / dist;
+                const double forward_ratio = std::clamp(start_vel.dot(direction_to_goal) / pp_.max_vel_, 0.0, 1.0) +
+                    std::clamp(local_target_vel.dot(direction_to_goal) / pp_.max_vel_, 0.0, 1.0);
+                const double time = std::max({0.6, (1.875 - 0.30 * forward_ratio) * dist / pp_.max_vel_,
                     std::sqrt(5.774 * dist / pp_.max_acc_),
                     std::cbrt(60.0 * dist / pp_.max_jerk_)});
 
@@ -285,88 +284,53 @@ namespace ego_planner
             }
             else // Initial path generated from previous trajectory.
             {
-                double t;
-                const double t_cur = std::clamp((clock_->now() - local_data_.start_time_).seconds(),
-                                                0.0, local_data_.duration_);
-
-                vector<double> pseudo_arc_length;
-                vector<Eigen::Vector3d> segment_point;
-                pseudo_arc_length.push_back(0.0);
-                for (t = t_cur; t < local_data_.duration_ + 1e-3; t += ts)
-                {
-                    segment_point.push_back(local_data_.position_traj_.evaluateDeBoorT(t));
-                    if (t > t_cur)
-                    {
-                        pseudo_arc_length.push_back(
-                            (segment_point.back() - segment_point[segment_point.size() - 2]).norm() + pseudo_arc_length.
-                            back());
+                const double duration = local_data_.duration_;
+                const double t_cur = std::clamp((clock_->now() - local_data_.start_time_).seconds(), 0.0, duration);
+                std::vector<double> arc{0.0};
+                std::vector<Eigen::Vector3d> segment{start_pt};
+                const auto append = [&](const Eigen::Vector3d& point) {
+                    const double step = (point - segment.back()).norm();
+                    if (std::isfinite(step) && step > 1e-8) {
+                        arc.push_back(arc.back() + step);
+                        segment.push_back(point);
                     }
-                }
-                t -= ts;
-
-                double poly_time = (local_data_.position_traj_.evaluateDeBoorT(t) - local_target_pt).norm() / pp_.
-                    max_vel_ * 2;
-                if (poly_time > ts)
+                };
+                for (double t = t_cur; t < duration; t += ts)
+                    append(local_data_.position_traj_.evaluateDeBoorT(t));
+                const Eigen::Vector3d previous_end = local_data_.position_traj_.evaluateDeBoorT(duration);
+                append(previous_end);
+                const double extension_time = 2.0 * (previous_end - local_target_pt).norm() / pp_.max_vel_;
+                if (extension_time > ts)
                 {
-                    PolynomialTraj gl_traj = PolynomialTraj::one_segment_traj_gen(
-                        local_data_.position_traj_.evaluateDeBoorT(t),
-                        local_data_.velocity_traj_.evaluateDeBoorT(t),
-                        local_data_.acceleration_traj_.evaluateDeBoorT(t),
-                        local_target_pt, local_target_vel, Eigen::Vector3d::Zero(), poly_time);
-
-                    for (t = ts; t < poly_time; t += ts)
-                    {
-                        if (!pseudo_arc_length.empty())
-                        {
-                            segment_point.push_back(gl_traj.evaluate(t));
-                            pseudo_arc_length.push_back(
-                                (segment_point.back() - segment_point[segment_point.size() - 2]).norm() +
-                                pseudo_arc_length.back());
-                        }
-                        else
-                        {
-                            RCLCPP_ERROR(rclcpp::get_logger("ego_planner"), "pseudo_arc_length is empty, return!");
-                            continous_failures_count_++;
-                            return false;
-                        }
-                    }
+                    auto extension = PolynomialTraj::one_segment_traj_gen(previous_end,
+                        local_data_.velocity_traj_.evaluateDeBoorT(duration),
+                        local_data_.acceleration_traj_.evaluateDeBoorT(duration),
+                        local_target_pt, local_target_vel, Eigen::Vector3d::Zero(), extension_time);
+                    for (double t = ts; t < extension_time; t += ts) append(extension.evaluate(t));
                 }
+                append(local_target_pt);
 
-                double sample_length = 0;
-                double cps_dist = pp_.ctrl_pt_dist * 1.5; // cps_dist will be divided by 1.5 in the next
-                size_t id = 0;
-                do
-                {
-                    cps_dist /= 1.5;
-                    point_set.clear();
-                    sample_length = 0;
-                    id = 0;
-                    while ((id <= pseudo_arc_length.size() - 2) && sample_length <= pseudo_arc_length.back())
-                    {
-                        if (sample_length >= pseudo_arc_length[id] && sample_length < pseudo_arc_length[id + 1])
-                        {
-                            point_set.push_back(
-                                (sample_length - pseudo_arc_length[id]) / (pseudo_arc_length[id + 1] - pseudo_arc_length
-                                    [id]) * segment_point[id + 1] +
-                                (pseudo_arc_length[id + 1] - sample_length) / (pseudo_arc_length[id + 1] -
-                                    pseudo_arc_length[id]) * segment_point[id]);
-                            sample_length += cps_dist;
-                        }
-                        else
-                            id++;
-                    }
-                    point_set.push_back(local_target_pt);
-                }
-                while (point_set.size() < 7); // If the start point is very close to end point, this will help
-
-                point_set.front() = start_pt;
-
-                if (point_set.size() > pp_.planning_horizen_ / pp_.ctrl_pt_dist * 3)
-                // The initial path is unnormally too long!
+                // Bounded arc-length resampling tolerates an old curve that is
+                // already finished, including duplicate stop samples.
+                const double length = arc.back();
+                const auto span_count = std::ceil(length / pp_.ctrl_pt_dist);
+                if (segment.size() < 2 || !std::isfinite(span_count) || span_count > 256 ||
+                    span_count > pp_.planning_horizen_ / pp_.ctrl_pt_dist * 3)
                 {
                     flag_force_polynomial = true;
                     flag_regenerate = true;
+                    continue;
                 }
+                const int spans = std::max(6, static_cast<int>(span_count));
+                std::size_t index = 0;
+                for (int i = 0; i < spans; ++i)
+                {
+                    const double distance = length * i / spans;
+                    while (index + 2 < arc.size() && arc[index + 1] < distance) ++index;
+                    const double fraction = (distance - arc[index]) / (arc[index + 1] - arc[index]);
+                    point_set.push_back(segment[index] + fraction * (segment[index + 1] - segment[index]));
+                }
+                point_set.push_back(local_target_pt);
             }
         }
         while (flag_regenerate);
@@ -444,7 +408,6 @@ namespace ego_planner
             SteadyClock::now() - phase_wall_start).count();
         if (!flag_step_1_success)
         {
-            visualization_->displayOptimalList(ctrl_pts, 0);
             rejection_reason = "rebound_optimizer_failed";
             continous_failures_count_++;
             return false;
@@ -483,7 +446,6 @@ namespace ego_planner
             // Refit changes the curve, so every refit is re-optimized and fully
             // revalidated rather than inheriting this monotonicity assumption.
             double minimum_scale = std::max(1.0, scale * 1.001);
-            if (feasibility_limits_.mode == FeasibilityMode::quadrotor)
             {
                 double low = 1.0;
                 double high = std::min(feasibility_limits_.max_time_scale,
@@ -550,7 +512,7 @@ namespace ego_planner
                     Eigen::Vector3d refined_blocked = Eigen::Vector3d::Constant(
                         std::numeric_limits<double>::quiet_NaN());
                     const bool refined_clear = refined_dynamic &&
-                        collisionFree(refined, pp_.max_vel_, &refined_blocked);
+                        collisionFree(refined, &refined_blocked);
                     if (refined_dynamic && refined_clear)
                     {
                         pos = std::move(refined);
@@ -565,7 +527,7 @@ namespace ego_planner
                     Eigen::Vector3d fitted_blocked = Eigen::Vector3d::Constant(
                         std::numeric_limits<double>::quiet_NaN());
                     const bool fitted_clear = fitted_dynamic &&
-                        collisionFree(fitted, pp_.max_vel_, &fitted_blocked);
+                        collisionFree(fitted, &fitted_blocked);
                     if (fitted_dynamic && fitted_clear)
                     {
                         pos = std::move(fitted);
@@ -591,10 +553,10 @@ namespace ego_planner
         Eigen::Vector3d first_collision_rejection = Eigen::Vector3d::Constant(
             std::numeric_limits<double>::quiet_NaN());
         const bool collision_clear = feasible &&
-            collisionFree(pos, pp_.max_vel_, &first_collision_rejection);
+            collisionFree(pos, &first_collision_rejection);
         if (!feasible || !collision_clear)
         {
-            if (!feasible && feasibility_limits_.mode == FeasibilityMode::quadrotor)
+            if (!feasible)
             {
                 auto velocity = pos.getDerivative();
                 auto acceleration = velocity.getDerivative();
@@ -797,9 +759,7 @@ namespace ego_planner
         else
             return false;
 
-        auto time_now = clock_->now();
-
-        global_data_.setGlobalTraj(gl_traj, time_now);
+        global_data_.setGlobalTraj(gl_traj);
 
         return true;
     }
@@ -876,188 +836,116 @@ namespace ego_planner
         else
             return false;
 
-        auto time_now = clock_->now();
-
-        global_data_.setGlobalTraj(gl_traj, time_now);
+        global_data_.setGlobalTraj(gl_traj);
 
         return true;
     }
 
-    bool EGOPlannerManager::collisionFree(UniformBspline& spline, double speed_bound,
-                                               Eigen::Vector3d* first_rejection)
+    bool EGOPlannerManager::planBrake(const Eigen::Vector3d& p, const Eigen::Vector3d& v,
+                                       const Eigen::Vector3d& a)
     {
-        const double duration = spline.getTimeSum();
-        const double resolution = grid_map_->getResolution();
-        if (!(std::isfinite(duration) && duration > 0.0 && resolution > 0.0))
-            return false;
-        // Sample no farther apart than a quarter of a voxel using the checked
-        // speed bound, and explicitly include both endpoints.
-        const double step = std::min(0.05, 0.25 * resolution /
-            (speed_bound * (1.0 + pp_.feasibility_tolerance_) + 1e-4));
-        const int intervals = std::max(1, static_cast<int>(std::ceil(duration / step)));
-        for (int i = 0; i <= intervals; ++i)
+        if (!p.allFinite() || !v.allFinite() || !a.allFinite() ||
+            !grid_map_->isInMap(p) || grid_map_->getInflateOccupancy(p) != 0) return false;
+        const auto begin = std::chrono::steady_clock::now();
+        const Eigen::Vector3d zero = Eigen::Vector3d::Zero();
+        const KinematicState initial{p, v, a};
+        // A mathematically shortest feasible stop excites the rate-limited
+        // actuator and leaves no tracking reserve. Prefer a moderate brake;
+        // the entire (potentially longer) stopping corridor still must clear.
+        const double initial_time = std::max(1.9, 2.0 * v.norm() / pp_.max_acc_);
+        for (int attempt = 0; attempt < 7; ++attempt)
         {
-            const Eigen::Vector3d point = spline.evaluateDeBoorT(duration * i / intervals);
-            if (!point.allFinite() || grid_map_->getInflateOccupancy(point) != 0)
-            {
-                if (first_rejection) *first_rejection = point;
-                return false;
-            }
+            const double duration = initial_time * std::pow(1.22, attempt);
+            if (duration > 4.0 || std::chrono::steady_clock::now() - begin > std::chrono::milliseconds(12)) break;
+            const Eigen::Vector3d end = brakingEndpoint(initial, duration);
+            const int segments = 16;
+            const double dt = duration / segments;
+            auto poly = PolynomialTraj::one_segment_traj_gen(p, v, a, end, zero, zero, duration);
+            std::vector<Eigen::Vector3d> samples;
+            for (int i = 0; i <= segments; ++i) samples.emplace_back(poly.evaluate(dt * i));
+            Eigen::MatrixXd control_points;
+            if (!UniformBspline::parameterizeToBspline(dt, samples, {v, zero, a, zero}, control_points)) continue;
+            UniformBspline candidate(control_points, 3, dt);
+            if (!matchesBoundary(splineBoundary(candidate, 0.0), initial) ||
+                !matchesBoundary(splineBoundary(candidate, candidate.getTimeSum()), {end, zero, zero}) ||
+                !validateCandidate(candidate) ||
+                safePrefix(candidate, 0.0, duration, kBrakeTrackingReserve) < duration ||
+                std::chrono::steady_clock::now() - begin > std::chrono::milliseconds(12)) continue;
+            updateTrajInfo(candidate, clock_->now());
+            return true;
         }
-        return true;
+        return false;
     }
 
-    bool EGOPlannerManager::collisionFreeWindow(UniformBspline& spline, double speed_bound,
-                                                 double begin, double end)
+    bool EGOPlannerManager::validateCandidate(UniformBspline& spline)
+    {
+        spline.setFeasibilityLimits(feasibility_limits_);
+        double scale = 1.0;
+        return spline.checkFeasibility(scale, false) && collisionFree(spline);
+    }
+
+    double EGOPlannerManager::safePrefix(UniformBspline& spline, double begin, double end,
+                                         const Eigen::Vector3d& reserve)
+    {
+        if (grid_map_->cloudAgeSeconds() > collision_map_age_ || begin < 0.0 ||
+            end < begin || end > spline.getTimeSum()) return begin;
+        if (begin == end) return begin;
+        auto velocity = spline.getDerivative();
+        const Eigen::Vector3d bound = velocity.getControlPoint().cwiseAbs().rowwise().maxCoeff();
+        int budget = 8192;
+        const auto sample = [&spline](double t) { return Eigen::Vector3d(spline.evaluateDeBoorT(t)); };
+        const auto free = [this, &reserve](const auto& lo, const auto& hi) {
+            return grid_map_->inflatedBoxFree(lo - reserve, hi + reserve, true);
+        };
+        return certifiedPrefix(begin, end, bound, sample, free, budget);
+    }
+
+    bool EGOPlannerManager::collisionFree(UniformBspline& spline, Eigen::Vector3d* first_rejection)
     {
         const double duration = spline.getTimeSum();
+        if (!std::isfinite(duration) || duration <= 0.0) return false;
+        const double stop = safePrefix(spline, 0.0, duration);
+        if (stop >= duration) return true;
+        if (first_rejection) *first_rejection = spline.evaluateDeBoorT(stop);
+        return false;
+    }
+
+    bool EGOPlannerManager::collisionFreeWindow(UniformBspline& spline, double begin, double end)
+    {
         if (!std::isfinite(begin) || !std::isfinite(end) || begin < 0.0 || end < begin ||
-            end > duration || !std::isfinite(speed_bound) || speed_bound <= 0.0)
-            return false;
-        const double step = std::min(0.05, 0.25 * grid_map_->getResolution() / speed_bound);
-        const int count = std::max(1, static_cast<int>(std::ceil((end - begin) / step)));
-        for (int i = 0; i <= count; ++i)
+            end > spline.getTimeSum() || grid_map_->cloudAgeSeconds() > collision_map_age_) return false;
+        if (begin == end)
         {
-            const Eigen::Vector3d point = spline.evaluateDeBoorT(begin + (end - begin) * i / count);
-            if (!point.allFinite() || !grid_map_->isInMap(point) || grid_map_->getInflateOccupancy(point) != 0)
-                return false;
+            const Eigen::Vector3d p = spline.evaluateDeBoorT(begin);
+            return grid_map_->inflatedBoxFree(p, p, true);
         }
-        return true;
+        return safePrefix(spline, begin, end) >= end;
     }
 
     bool EGOPlannerManager::planTerminalCorrection(const Eigen::Vector3d& start_pos,
                                                        const Eigen::Vector3d& start_vel,
                                                        const Eigen::Vector3d& start_acc,
-                                                       const Eigen::Vector3d& end_pos)
+                                                       const Eigen::Vector3d& end_pos, double max_duration_sec)
     {
-        if (!grid_map_ || !clock_ || !start_pos.allFinite() || !start_vel.allFinite() ||
+        if (!std::isfinite(max_duration_sec) || max_duration_sec <= 0.0 || !grid_map_ || !clock_ || !start_pos.allFinite() || !start_vel.allFinite() ||
             !start_acc.allFinite() || !end_pos.allFinite() ||
             !grid_map_->isInMap(start_pos) || !grid_map_->isInMap(end_pos) ||
             grid_map_->getInflateOccupancy(end_pos) != 0)
             return false;
 
         const double distance = (end_pos - start_pos).norm();
-        if (!std::isfinite(distance) || distance < 1e-3 || distance > 0.60 || start_vel.norm() > 0.25)
-            return false;
+        if (distance < 1e-3 || distance > 0.60) return false;
 
-        // Rest-to-rest quintic bounds provide a conservative starting duration;
-        // nonzero measured entry velocity is retained as a boundary condition.
-        const double correction_speed = std::min(0.40, pp_.max_vel_);
-        const double duration_min = std::max({
-            0.7,
-            1.875 * distance / correction_speed,
-            std::sqrt(5.8 * distance / pp_.max_acc_),
-            std::cbrt(60.0 * distance / pp_.max_jerk_),
-        });
-        if (!std::isfinite(duration_min) || duration_min <= 0.0)
-            return false;
-
-        constexpr int kMaximumAttempts = 8;
-        constexpr double kDurationGrowth = 1.35;
-        const double spatial_step = grid_map_->getResolution() * 0.25;
-        if (!std::isfinite(spatial_step) || spatial_step <= 0.0)
-            return false;
-        for (int attempt = 0; attempt < kMaximumAttempts; ++attempt)
+        const auto limits = terminalLimits(feasibility_limits_);
+        const auto candidate = fitTerminalCorrection({start_pos, start_vel, start_acc}, end_pos,
+            limits, max_duration_sec, [this](UniformBspline& spline) { return collisionFree(spline); });
+        if (candidate)
         {
-            const double duration = duration_min * std::pow(kDurationGrowth, attempt);
-            const int segments = std::clamp(static_cast<int>(std::ceil(duration / 0.05)), 12, 200);
-            const double sample_dt = duration / static_cast<double>(segments);
-            const Eigen::Vector3d zero = Eigen::Vector3d::Zero();
-            PolynomialTraj polynomial = PolynomialTraj::one_segment_traj_gen(
-                start_pos, start_vel, start_acc, end_pos, zero, zero, duration);
-
-            std::vector<Eigen::Vector3d> samples;
-            samples.reserve(static_cast<size_t>(segments + 1));
-            bool polynomial_clear = true;
-            for (int i = 0; i <= segments; ++i)
-            {
-                const double t = sample_dt * static_cast<double>(i);
-                const Eigen::Vector3d point = polynomial.evaluate(t);
-                if (!point.allFinite() || !grid_map_->isInMap(point) ||
-                    grid_map_->getInflateOccupancy(point) != 0)
-                {
-                    polynomial_clear = false;
-                    break;
-                }
-                samples.push_back(point);
-            }
-            if (!polynomial_clear || samples.size() != static_cast<size_t>(segments + 1))
-            {
-                RCLCPP_WARN(rclcpp::get_logger("EGOPlannerManager"),
-                            "Terminal correction candidate %d/%d intersects inflated occupancy or leaves map",
-                            attempt + 1, kMaximumAttempts);
-                continue;
-            }
-
-            std::vector<Eigen::Vector3d> boundary_derivatives{
-                start_vel, zero, start_acc, zero};
-            Eigen::MatrixXd control_points;
-            if (!UniformBspline::parameterizeToBspline(sample_dt, samples,
-                                                       boundary_derivatives, control_points))
-                continue;
-            UniformBspline candidate(control_points, 3, sample_dt);
-            candidate.setPhysicalLimits(correction_speed, pp_.max_acc_, pp_.max_jerk_, 0.0);
-            auto correction_limits=feasibility_limits_;
-            correction_limits.legacy_velocity_max=correction_speed;
-            correction_limits.v_xy_max=std::min(correction_limits.v_xy_max,correction_speed);
-            correction_limits.v_total_max=std::min(correction_limits.v_total_max,correction_speed);
-            correction_limits.legacy_acceleration_max=pp_.max_acc_;
-            correction_limits.legacy_jerk_max=pp_.max_jerk_;
-            correction_limits.software_acceleration_max=pp_.max_acc_;
-            correction_limits.jerk_max=pp_.max_jerk_;
-            correction_limits.velocity_scale=correction_speed;
-            candidate.setFeasibilityLimits(correction_limits);
-            double required_scale = 1.0;
-            if (!candidate.checkFeasibility(required_scale, false))
-            {
-                RCLCPP_INFO(rclcpp::get_logger("EGOPlannerManager"),
-                            "Terminal correction candidate %d/%d exceeds dynamic limits (time scale %.3f); retrying slower",
-                            attempt + 1, kMaximumAttempts, required_scale);
-                continue;
-            }
-
-            const double candidate_duration = candidate.getTimeSum();
-            if (!std::isfinite(candidate_duration) || candidate_duration <= 0.0)
-                continue;
-            UniformBspline velocity = candidate.getDerivative();
-            UniformBspline acceleration = velocity.getDerivative();
-            const Eigen::Vector3d terminal_position = candidate.evaluateDeBoorT(candidate_duration);
-            const Eigen::Vector3d terminal_velocity = velocity.evaluateDeBoorT(candidate_duration);
-            const Eigen::Vector3d terminal_acceleration = acceleration.evaluateDeBoorT(candidate_duration);
-            if (!terminal_position.allFinite() || !terminal_velocity.allFinite() ||
-                !terminal_acceleration.allFinite() ||
-                (terminal_position - end_pos).norm() > 0.02 ||
-                terminal_velocity.norm() > 0.05 || terminal_acceleration.norm() > 0.10)
-                continue;
-
-            const double sample_time_step = std::min(
-                0.05, spatial_step / (correction_speed + 1e-4));
-            const int collision_samples = std::max(
-                1, static_cast<int>(std::ceil(candidate_duration / sample_time_step)));
-            bool spline_clear = true;
-            for (int i = 0; i <= collision_samples; ++i)
-            {
-                const double t = candidate_duration * static_cast<double>(i) /
-                                 static_cast<double>(collision_samples);
-                const Eigen::Vector3d point = candidate.evaluateDeBoorT(t);
-                if (!point.allFinite() || !grid_map_->isInMap(point) ||
-                    grid_map_->getInflateOccupancy(point) != 0)
-                {
-                    spline_clear = false;
-                    break;
-                }
-            }
-            if (!spline_clear)
-            {
-                RCLCPP_WARN(rclcpp::get_logger("EGOPlannerManager"),
-                            "Terminal correction B-spline failed the final inflated-map check");
-                continue;
-            }
-
-            updateTrajInfo(candidate, clock_->now());
+            updateTrajInfo(*candidate, clock_->now());
             RCLCPP_INFO(rclcpp::get_logger("EGOPlannerManager"),
-                        "Accepted checked minimum-jerk terminal correction: %.3f m, %.3f s, attempt %d/%d",
-                        distance, candidate_duration, attempt + 1, kMaximumAttempts);
+                        "EGO_TERMINAL_CORRECTION id=%d distance=%.3f duration=%.3f limits=[%.3f,%.3f,%.3f]",
+                        local_data_.traj_id_, distance, local_data_.duration_, limits.v_total_max,
+                        limits.software_acceleration_max, limits.jerk_max);
             return true;
         }
 

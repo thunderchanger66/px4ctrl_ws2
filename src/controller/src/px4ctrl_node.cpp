@@ -14,9 +14,10 @@
 #include <Eigen/Geometry>
 
 #include "controller/pd_mrac.hpp"
+#include "controller/cross_track_damping.hpp"
+#include "controller/reference_lead.hpp"
 #include "controller/msg/pd_mrac_state.hpp"
 #include "px4_msgs/msg/offboard_control_mode.hpp"
-#include "px4_msgs/msg/vehicle_attitude.hpp"
 #include "px4_msgs/msg/vehicle_attitude_setpoint.hpp"
 #include "px4_msgs/msg/vehicle_command.hpp"
 #include "px4_msgs/msg/vehicle_land_detected.hpp"
@@ -149,7 +150,6 @@ public:
     declare_parameter("require_takeover_permission", false);
     declare_parameter("takeover_permission_topic", "/eight/takeover_allowed");
     declare_parameter("px4_status_topic", "/fmu/out/vehicle_status_v4");
-    declare_parameter("px4_attitude_topic", "/fmu/out/vehicle_attitude");
     declare_parameter("px4_local_position_topic", "/fmu/out/vehicle_local_position_v1");
     declare_parameter("px4_land_detected_topic", "/fmu/out/vehicle_land_detected");
     declare_parameter("offboard_control_mode_topic", "/fmu/in/offboard_control_mode");
@@ -172,6 +172,10 @@ public:
     declare_parameter("max_tracking_speed_mps", 2.8);
     declare_parameter("speed_limit_braking_gain", 4.0);
     declare_parameter("max_horizontal_jerk_mps3", 8.0);
+    planner_jerk_limit_ = declare_parameter("planner_jerk_limit_mps3", 4.0);
+    if (!std::isfinite(planner_jerk_limit_) || planner_jerk_limit_ <= 0.0) {
+      throw std::invalid_argument("planner_jerk_limit_mps3 must be finite and positive");
+    }
     declare_parameter("stationary_hold_horizontal_jerk_mps3", 2.0);
     declare_parameter("stationary_hold_feedback_scale", 1.0);
     declare_parameter("local_position_timeout_sec", 0.50);
@@ -333,9 +337,6 @@ public:
     status_sub_ = create_subscription<px4_msgs::msg::VehicleStatus>(
       get_parameter("px4_status_topic").as_string(), px4_qos,
       std::bind(&Px4Ctrl::vehicle_status_callback, this, std::placeholders::_1));
-    attitude_sub_ = create_subscription<px4_msgs::msg::VehicleAttitude>(
-      get_parameter("px4_attitude_topic").as_string(), px4_qos,
-      std::bind(&Px4Ctrl::attitude_callback, this, std::placeholders::_1));
     local_position_sub_ = create_subscription<px4_msgs::msg::VehicleLocalPosition>(
       get_parameter("px4_local_position_topic").as_string(), px4_qos,
       std::bind(&Px4Ctrl::local_position_callback, this, std::placeholders::_1));
@@ -354,6 +355,26 @@ public:
       [this](const std_msgs::msg::Float64::SharedPtr msg) {
         if (std::isfinite(msg->data)) manual_yaw_ = msg->data;
       });
+    {
+      capability_lock_ = add_on_set_parameters_callback([](const std::vector<rclcpp::Parameter>& changes) {
+        rcl_interfaces::msg::SetParametersResult result;
+        result.successful = std::none_of(changes.begin(), changes.end(), [](const auto& param) {
+          const auto& name = param.get_name();
+          return name == "gravity_mps2" || name == "hover_thrust" || name == "min_thrust" ||
+            name == "max_thrust" || name == "max_tilt_deg" || name == "max_acceleration_mps2" ||
+            name == "max_tracking_speed_mps" || name == "max_horizontal_jerk_mps3" ||
+            name == "stationary_hold_horizontal_jerk_mps3" || name == "planner_jerk_limit_mps3";
+        });
+        if (!result.successful) result.reason = "Restart bringup to change the flight envelope";
+        return result;
+      });
+    }
+    {
+      planner_fault_sub_ = create_subscription<std_msgs::msg::Empty>(
+        "/planning/brake_failure", 10, [this](const std_msgs::msg::Empty::SharedPtr) {
+          if (vehicle_armed()) latch_safety_fault("no_safe_planner_brake");
+        });
+    }
     clear_manual_yaw_sub_ = create_subscription<std_msgs::msg::Empty>(
       get_parameter("clear_manual_yaw_topic").as_string(), rclcpp::QoS(10),
       [this](const std_msgs::msg::Empty::SharedPtr) { manual_yaw_.reset(); });
@@ -406,31 +427,35 @@ private:
     if (!finite(candidate.position) || !finite(candidate.velocity) ||
         !finite(candidate.acceleration) || !std::isfinite(candidate.yaw) ||
         !std::isfinite(candidate.yaw_rate)) return;
-    last_desired_stamp_ = stamp;
-    const bool has_previous_target = reference_target_.has_value();
-    const DesiredState previous_target = reference_target_.value_or(candidate);
-    const double position_jump = has_previous_target ?
-      (candidate.position - previous_target.position).norm() : 0.0;
-    const double velocity_jump = has_previous_target ?
-      (candidate.velocity - previous_target.velocity).norm() : 0.0;
-
-    if (has_previous_target &&
-      (position_jump > max_command_position_jump_m_ ||
-       velocity_jump > max_command_velocity_jump_mps_))
-    {
-      reference_blend_from_ = desired_.value_or(previous_target);
-      reference_blend_start_ = get_clock()->now();
-      reference_blending_ = command_blend_sec_ > 1e-6;
-      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
-        "Blending discontinuous reference: position jump %.2f m, velocity jump %.2f m/s",
-        position_jump, velocity_jump);
+    if (pending_desired_ && last_desired_stamp_) {
+      const auto & previous = *pending_desired_;
+      reference_lead_.update(candidate.position - previous.position, candidate.velocity - previous.velocity,
+        0.5 * (candidate.velocity + previous.velocity), 0.5 * (candidate.acceleration + previous.acceleration),
+        candidate.acceleration - previous.acceleration, (stamp - *last_desired_stamp_).seconds(), planner_jerk_limit_);
+    } else {
+      reference_lead_.reset();
     }
-    desired_ = candidate;
-    reference_target_ = candidate;
+    last_desired_stamp_ = stamp;
+    if (state_ == ControlState::tracking && pending_desired_) {
+      const double position_jump = (candidate.position - pending_desired_->position).norm();
+      const double velocity_jump = (candidate.velocity - pending_desired_->velocity).norm();
+      if (command_blend_sec_ > 1e-6 &&
+        (position_jump > max_command_position_jump_m_ ||
+        velocity_jump > max_command_velocity_jump_mps_))
+      {
+        reference_blend_from_ = last_control_reference_.value_or(*pending_desired_);
+        // The blend operates in the incoming yaw frame, before EKF heading compensation.
+        reference_blend_from_.yaw = std::remainder(
+          reference_blend_from_.yaw - heading_reset_offset_, 2.0 * M_PI);
+        reference_blend_start_ = get_clock()->now();
+        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
+          "Blending discontinuous reference: position jump %.2f m, velocity jump %.2f m/s",
+          position_jump, velocity_jump);
+      }
+    }
     pending_desired_ = candidate;
-    desired_command_time_ = get_clock()->now();
     command_seen_ = true;
-    if (!first_command_time_) first_command_time_ = desired_command_time_;
+    if (!first_command_time_) first_command_time_ = get_clock()->now();
   }
 
   void vehicle_status_callback(const px4_msgs::msg::VehicleStatus::SharedPtr msg)
@@ -438,24 +463,11 @@ private:
     if (!msg) return;
     vehicle_status_ = *msg;
     vehicle_status_time_ = get_clock()->now();
-    update_px4_clock(msg->timestamp);
-  }
-
-  void attitude_callback(const px4_msgs::msg::VehicleAttitude::SharedPtr msg)
-  {
-    update_px4_clock(msg->timestamp);
-  }
-
-  void update_px4_clock(uint64_t timestamp)
-  {
-    if (timestamp > px4_timestamp_) {
-      px4_timestamp_ = timestamp;
-    }
   }
 
   uint64_t current_px4_timestamp() const
   {
-    return px4_timestamp_;
+    return local_position_ ? local_position_->timestamp : 0;
   }
 
   uint64_t next_setpoint_timestamp()
@@ -469,7 +481,21 @@ private:
 
   void local_position_callback(const px4_msgs::msg::VehicleLocalPosition::SharedPtr msg) //收反馈+EKF复位补偿
   {
-    if (!msg) return;
+    if (!msg || msg->timestamp == 0) return;
+    if (local_position_ && msg->timestamp <= local_position_->timestamp) {
+      // XRCE can rebase its agent clock while PX4 keeps publishing valid
+      // state. An isolated older packet must never reset the setpoint clock.
+      const auto previous = rollback_candidate_us_;
+      rollback_candidate_us_ = 0;
+      if (local_position_->timestamp - msg->timestamp < 250000) return;
+      if (previous == 0 || msg->timestamp <= previous || msg->timestamp - previous > 150000) {
+        rollback_candidate_us_ = msg->timestamp;
+        return;
+      }
+      last_setpoint_timestamp_ = 0;
+      RCLCPP_WARN(get_logger(), "PX4 feedback clock rebased; resuming with increasing samples");
+    }
+    rollback_candidate_us_ = 0;
     const bool local_frame_reset = local_position_ &&
       (msg->xy_reset_counter != local_position_->xy_reset_counter ||
       msg->z_reset_counter != local_position_->z_reset_counter ||
@@ -497,6 +523,12 @@ private:
           *takeoff_origin_z_ += reset_delta.z();
         }
         tracking_handoff_position_ += reset_delta;
+        reference_blend_from_.position += reset_delta;
+        if (last_control_reference_) {
+          last_control_reference_->position += reset_delta;
+          last_control_reference_->yaw = std::remainder(
+            last_control_reference_->yaw + heading_delta, 2.0 * M_PI);
+        }
         heading_reset_offset_ = std::remainder(
           heading_reset_offset_ + heading_delta, 2.0 * M_PI);
         hold_yaw_ = std::remainder(hold_yaw_ + heading_delta, 2.0 * M_PI);
@@ -511,7 +543,6 @@ private:
       }
     }
     local_position_ = *msg;
-    update_px4_clock(msg->timestamp);
     local_position_time_ = get_clock()->now();
     local_position_received_ = true;
   }
@@ -551,7 +582,8 @@ private:
 
   double seconds_since(const rclcpp::Time & earlier) const
   {
-    return std::max(0.0, (get_clock()->now() - earlier).seconds());
+    const double elapsed = (get_clock()->now() - earlier).seconds();
+    return elapsed >= 0.0 ? elapsed : std::numeric_limits<double>::infinity();
   }
 
   void latch_safety_fault(const std::string & reason)
@@ -578,21 +610,20 @@ private:
 
   bool command_fresh() const
   {
-    return pending_desired_ && desired_command_time_ &&
-      seconds_since(*desired_command_time_) <= command_timeout_sec_;
+    return pending_desired_ && last_desired_stamp_ &&
+      seconds_since(*last_desired_stamp_) <= command_timeout_sec_;
   }
 
-  ControlOutput calculate_output()
+  ControlOutput calculate_output(DesiredState d, const rclcpp::Time & control_time)
   {
     const auto & lpos = *local_position_;
     const Vector3 p(static_cast<double>(lpos.x), static_cast<double>(lpos.y), static_cast<double>(lpos.z));
     const Vector3 v(static_cast<double>(lpos.vx), static_cast<double>(lpos.vy), static_cast<double>(lpos.vz));
-    DesiredState d = desired_.value_or(DesiredState{});
 
     // Blend a discontinuous replan before it reaches the attitude loop. A
     // planner that replaces its reference with a state-continuous command
     // never triggers this; only a discontinuity such as a planner reset does.
-    if (reference_blending_ && reference_blend_start_ && command_blend_sec_ > 1e-6) {
+    if (state_ == ControlState::tracking && reference_blend_start_) {
       const double elapsed = seconds_since(*reference_blend_start_);
       const double u = std::clamp(elapsed / command_blend_sec_, 0.0, 1.0);
       const double blend = u * u * (3.0 - 2.0 * u);
@@ -602,7 +633,7 @@ private:
       d.acceleration = (1.0 - blend) * from.acceleration + blend * d.acceleration;
       d.yaw = from.yaw + blend * std::remainder(d.yaw - from.yaw, 2.0 * M_PI);
       d.yaw_rate = (1.0 - blend) * from.yaw_rate + blend * d.yaw_rate;
-      if (u >= 1.0) reference_blending_ = false;
+      if (u >= 1.0) reference_blend_start_.reset();
     }
 
     if (entry_mode_ != "airborne_takeover" && state_ == ControlState::tracking &&
@@ -640,6 +671,7 @@ private:
       d.yaw = tracking_handoff_yaw_ + blend * std::remainder(
         d.yaw - tracking_handoff_yaw_, 2.0 * M_PI);
       d.yaw_rate *= blend;
+      if (u >= 1.0) tracking_handoff_start_time_.reset();
     }
     // Keep the launch heading while takeoff and hover settling establish lift.
     // A reference may request a large turn, which should start only once the
@@ -648,7 +680,7 @@ private:
     if (state_ == ControlState::tracking && manual_yaw_) {
       yaw_target = std::remainder(*manual_yaw_ + heading_reset_offset_, 2.0 * M_PI);
     }
-    const auto yaw_now = get_clock()->now();
+    const auto yaw_now = control_time;
     const double yaw_dt = last_yaw_update_ ? std::clamp(
       (yaw_now - *last_yaw_update_).seconds(), 0.0, 0.05) : 0.0;
     if (!yaw_setpoint_) {
@@ -670,21 +702,17 @@ private:
     }
     *yaw_setpoint_ = std::remainder(*yaw_setpoint_ + yaw_step, 2.0 * M_PI);
     last_yaw_update_ = yaw_now;
+    last_control_reference_ = d;
     const Vector3 position_error = d.position - p;
-    // kp is the historical acceleration-per-position gain. Divide by kv so
-    // existing YAML preserves its proportional acceleration contribution.
     const double control_dt = last_control_time_ ? std::clamp(
-      (get_clock()->now() - *last_control_time_).seconds(), 0.0, 0.05) : 0.0;
-    const bool stationary_reference = d.velocity.norm() <= 0.05 &&
-      d.acceleration.norm() <= 0.10;
-    if (stationary_reference && !stationary_reference_active_) {
-      // Motion-phase adaptive feed-forward can encode centripetal forces that
-      // do not exist once the vehicle reaches a stationary hold.
-      pd_mrac_->reset(p, v);
-      if (state_ == ControlState::tracking) {
-        RCLCPP_INFO(get_logger(), "Cleared motion-adapted gains for stationary reference hold");
-      }
-    }
+      (control_time - *last_control_time_).seconds(), 0.0, 0.05) : 0.0;
+    // A slow spline can hover around the hold thresholds. Hysteresis and
+    // a gradual fade avoid repeatedly stepping the adaptive feed-forward.
+    const double ref_speed = stationary_reference_active_ ? 0.065 : 0.05;
+    const double ref_acceleration = stationary_reference_active_ ? 0.13 : 0.10;
+    const bool stationary_reference = d.velocity.norm() <= ref_speed &&
+      d.acceleration.norm() <= ref_acceleration;
+    if (stationary_reference) pd_mrac_->fadeMotionGains(control_dt);
     stationary_reference_active_ = stationary_reference;
     const bool overspeed = state_ == ControlState::tracking &&
       v.norm() > max_tracking_speed_mps_;
@@ -697,6 +725,21 @@ private:
       adaptation_enabled, feedback_scale);
     Vector3 acceleration = mrac.acceleration;
     if (!acceleration.allFinite()) acceleration.setZero();
+    if (state_ == ControlState::tracking && command_fresh() && !overspeed) {
+      // Near rest, increase horizontal damping without changing the target
+      // position or the moving-phase PD-MRAC gains. Avoid a mode-switch step.
+      const double activity = std::max(d.velocity.norm() / 0.25, d.acceleration.norm() / 0.35);
+      const double u = std::clamp(1.0 - activity, 0.0, 1.0);
+      const double weight = u * u * (3.0 - 2.0 * u);
+      acceleration.head<2>() += (0.85 * weight) * (d.velocity - v).head<2>();
+    }
+    if (state_ == ControlState::tracking && command_fresh() && !stationary_reference && !overspeed &&
+      !last_output_saturated_ && !tracking_handoff_start_time_ && !reference_blend_start_)
+    {
+      acceleration.head<2>() += reference_lead_.correction() + controller::crossTrackDamping(
+        d.velocity.head<2>(), d.acceleration.head<2>(), position_error.head<2>(),
+        (d.velocity - v).head<2>());
+    }
     bool speed_limited = false;
     const double actual_speed = v.norm();
     if (state_ == ControlState::tracking && std::isfinite(actual_speed) &&
@@ -708,7 +751,6 @@ private:
       speed_limited = true;
     }
     if (!horizontal_acceleration_initialized_) {
-      last_horizontal_acceleration_ = acceleration.head<2>();
       horizontal_acceleration_initialized_ = true;
     } else {
       Eigen::Vector2d acceleration_step =
@@ -720,9 +762,8 @@ private:
       if (step_norm > max_step && step_norm > 1e-9) {
         acceleration_step *= max_step / step_norm;
       }
-      last_horizontal_acceleration_ += acceleration_step;
+      acceleration.head<2>() = last_horizontal_acceleration_ + acceleration_step;
     }
-    acceleration.head<2>() = last_horizontal_acceleration_;
     const Vector3 acceleration_requested = acceleration;
     const Vector3 velocity_error = d.velocity - v;
     const double acceleration_norm = acceleration.norm();
@@ -755,6 +796,10 @@ private:
       acceleration.head<2>() = horizontal_acceleration;
       saturation_flags |= 4;
     }
+
+    // The next slew step starts at the acceleration actually sent, not at an
+    // unattainable pre-projection request.
+    last_horizontal_acceleration_ = acceleration.head<2>();
 
     // NED specific force required from the vehicle. PX4's position controller
     // uses the same expression: force = acceleration - [0, 0, g].
@@ -796,7 +841,7 @@ private:
     out.mrac_gain2_norm = mrac.gain2_norm;
     out.mrac_filter_norm = mrac.filter_norm;
     last_output_saturated_ = saturation_flags != 0;
-    last_control_time_ = get_clock()->now();
+    last_control_time_ = control_time;
     return out;
   }
 
@@ -899,11 +944,20 @@ private:
           (entry_mode_ == "airborne_takeover" || settled_for >= hover_settle_sec_) &&
           (entry_mode_ != "airborne_takeover" || vehicle_offboard())) {
         state_ = ControlState::tracking;
-        desired_ = pending_desired_;
-        tracking_handoff_position_ = current;
-        tracking_handoff_velocity_ = velocity;
-        tracking_handoff_yaw_ = std::isfinite(p.heading) ? static_cast<double>(p.heading) : hold_yaw_;
-        tracking_handoff_start_time_ = get_clock()->now();
+        // A plan started from the settled hover already supplies the intended
+        // trajectory timing. Diluting all three derivatives a second time
+        // loses the acceleration feedforward right at launch.
+        const bool matched = (pending_desired_->position - current).norm() <= 0.08 &&
+          (pending_desired_->velocity - velocity).norm() <= 0.15 &&
+          pending_desired_->acceleration.norm() <= 0.25;
+        tracking_handoff_start_time_.reset();
+        if (!matched) {
+          tracking_handoff_position_ = current;
+          tracking_handoff_velocity_ = velocity;
+          tracking_handoff_yaw_ = std::isfinite(p.heading) ? static_cast<double>(p.heading) : hold_yaw_;
+          tracking_handoff_start_time_ = get_clock()->now();
+        }
+        RCLCPP_INFO(get_logger(), "Tracking handoff: %s", matched ? "matched reference" : "guarded blend");
         publish_status("state_tracking");
       }
     }
@@ -911,6 +965,7 @@ private:
       hover_position_ = current;
       hover_settle_start_time_ = get_clock()->now();
       state_ = ControlState::hover;
+      reference_blend_start_.reset();
       publish_status("state_hover_command_timeout");
     }
   }
@@ -995,20 +1050,24 @@ private:
     mode.timestamp = current_px4_timestamp();
     mode.attitude = true;
     mode_pub_->publish(mode);
-    if (state_ == ControlState::hover || state_ == ControlState::takeoff) {
-      DesiredState hold;
-      const Vector3 target = state_ == ControlState::takeoff ? takeoff_target_ : hover_position_;
-      // The hold target is already a PX4 local NED position.
-      hold.position = target;
-      hold.velocity.setZero();
-      hold.acceleration.setZero();
-      hold.yaw = manual_yaw_.value_or(hold_yaw_);
-      desired_ = hold;
-    }
+    DesiredState reference;
     if (state_ == ControlState::tracking && pending_desired_) {
-      desired_ = pending_desired_;
+      reference = *pending_desired_;
+    } else {
+      reference.position = state_ == ControlState::takeoff ? takeoff_target_ : hover_position_;
+      reference.yaw = hold_yaw_;
     }
-    const ControlOutput output = calculate_output();
+    // Use the EGO reference at the control tick, not the previous publisher
+    // tick. Extrapolate only one short, verified interpolation interval.
+    if (state_ == ControlState::tracking && last_desired_stamp_ && !reference_blend_start_ &&
+      !tracking_handoff_start_time_) {
+      const double age = (now - *last_desired_stamp_).seconds();
+      if (age > 0.0 && age <= 0.020) {
+        reference.position += age * reference.velocity + (0.5 * age * age) * reference.acceleration;
+        reference.velocity += age * reference.acceleration;
+      }
+    }
+    const ControlOutput output = calculate_output(reference, now);
     px4_msgs::msg::VehicleAttitudeSetpoint setpoint;
     const uint64_t setpoint_timestamp = next_setpoint_timestamp();
     if (setpoint_timestamp == 0) {
@@ -1122,8 +1181,8 @@ private:
     msg.thrust = static_cast<float>(output.thrust);
     msg.tilt_deg = static_cast<float>(output.tilt_deg);
     msg.yaw_rate = static_cast<float>(output.yaw_rate);
-    msg.command_age_sec = desired_command_time_ ?
-      static_cast<float>(seconds_since(*desired_command_time_)) : -1.0F;
+    msg.command_age_sec = last_desired_stamp_ ?
+      static_cast<float>(seconds_since(*last_desired_stamp_)) : -1.0F;
     msg.saturation_flags = output.saturation_flags;
     msg.local_valid = local_position_healthy();
     msg.status_fresh = vehicle_status_fresh();
@@ -1204,13 +1263,12 @@ private:
   bool last_output_saturated_{false};
   bool stationary_reference_active_{false};
   std::optional<rclcpp::Time> last_control_time_;
-  std::optional<DesiredState> desired_;
-  std::optional<DesiredState> reference_target_;
+  std::optional<DesiredState> last_control_reference_;
   DesiredState reference_blend_from_;
   std::optional<rclcpp::Time> reference_blend_start_;
-  bool reference_blending_{false};
   std::optional<DesiredState> pending_desired_;
-  std::optional<rclcpp::Time> desired_command_time_;
+  controller::HorizontalReferenceLead reference_lead_;
+  double planner_jerk_limit_{4.0};
   std::optional<rclcpp::Time> first_command_time_;
   std::optional<rclcpp::Time> last_desired_stamp_;
   std::optional<rclcpp::Time> last_command_time_;
@@ -1244,16 +1302,15 @@ private:
   Vector3 tracking_handoff_velocity_{Vector3::Zero()};
   double tracking_handoff_yaw_{0.0};
   std::optional<rclcpp::Time> tracking_handoff_start_time_;
-  uint64_t px4_timestamp_{0};
   uint64_t last_setpoint_timestamp_{0};
+  uint64_t rollback_candidate_us_{0};
   rclcpp::Subscription<DesiredStateMsg>::SharedPtr command_sub_;
   rclcpp::Subscription<px4_msgs::msg::VehicleStatus>::SharedPtr status_sub_;
-  rclcpp::Subscription<px4_msgs::msg::VehicleAttitude>::SharedPtr attitude_sub_;
   rclcpp::Subscription<px4_msgs::msg::VehicleLocalPosition>::SharedPtr local_position_sub_;
   rclcpp::Subscription<px4_msgs::msg::VehicleLandDetected>::SharedPtr land_detected_sub_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr takeover_permission_sub_;
   rclcpp::Subscription<std_msgs::msg::Float64>::SharedPtr manual_yaw_sub_;
-  rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr clear_manual_yaw_sub_;
+  rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr clear_manual_yaw_sub_, planner_fault_sub_;
   rclcpp::Publisher<px4_msgs::msg::OffboardControlMode>::SharedPtr mode_pub_;
   rclcpp::Publisher<px4_msgs::msg::VehicleAttitudeSetpoint>::SharedPtr setpoint_pub_;
   rclcpp::Publisher<px4_msgs::msg::VehicleCommand>::SharedPtr vehicle_command_pub_;
@@ -1261,6 +1318,7 @@ private:
   rclcpp::Publisher<ControlDebug>::SharedPtr debug_pub_;
   rclcpp::Publisher<controller::msg::PdMracState>::SharedPtr pd_mrac_state_pub_;
   rclcpp::TimerBase::SharedPtr timer_;
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr capability_lock_;
 };
 }  // namespace
 

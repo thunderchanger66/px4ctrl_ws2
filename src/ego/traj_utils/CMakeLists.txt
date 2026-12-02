@@ -25,13 +25,11 @@ endforeach ()
 find_package(rosidl_default_generators REQUIRED)
 
 find_package(Eigen3 REQUIRED)
-find_package(PCL REQUIRED)
 
 rosidl_generate_interfaces(traj_utils
         "msg/Bspline.msg"
         "msg/TrajectorySwitch.msg"
         "msg/TrajectorySwitchStatus.msg"
-        "msg/DataDisp.msg"
         "msg/MultiBsplines.msg"
         DEPENDENCIES ${dependencies}
 )
@@ -41,14 +39,13 @@ add_library(${PROJECT_NAME}_lib SHARED
         src/polynomial_traj.cpp
 )
 target_include_directories(${PROJECT_NAME}_lib PUBLIC
-        ${Eigen3_INCLUDE_DIRS}
-        ${PCL_INCLUDE_DIRS}
         "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
         "$<INSTALL_INTERFACE:include/${PROJECT_NAME}>")
 ament_target_dependencies(
         ${PROJECT_NAME}_lib PUBLIC
-        ${dependencies} Eigen3 PCL
+        ${dependencies}
 )
+target_link_libraries(${PROJECT_NAME}_lib PUBLIC Eigen3::Eigen)
 
 install(TARGETS ${PROJECT_NAME}_lib
         EXPORT export_${PROJECT_NAME}_lib
@@ -59,7 +56,7 @@ install(DIRECTORY include/
 )
 
 ament_export_targets(export_${PROJECT_NAME}_lib HAS_LIBRARY_TARGET)
-ament_export_dependencies(${dependencies} Eigen3 PCL)
+ament_export_dependencies(${dependencies} Eigen3)
 
 if(BUILD_TESTING)
     find_package(ament_cmake_gtest REQUIRED)

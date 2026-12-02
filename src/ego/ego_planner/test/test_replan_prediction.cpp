@@ -22,3 +22,13 @@ TEST(ReplanPrediction, BoundedAccelerationEstimator) {
   EXPECT_FALSE(ego_planner::estimateAcceleration({},{},{},0,2));
   EXPECT_FALSE(ego_planner::estimateAcceleration({100,0,0},{},{},0.1,2));
 }
+
+TEST(ReplanPrediction, ContinueCertifiedOldPathAfterRejectedCandidate)
+{
+  using ego_planner::canContinueActiveTrajectoryAfterSwitchFailure;
+  EXPECT_TRUE(canContinueActiveTrajectoryAfterSwitchFailure(4.22, 1.0, 0.25, false, true, true, true));
+  EXPECT_FALSE(canContinueActiveTrajectoryAfterSwitchFailure(1.24, 1.0, 0.25, false, true, true, true));
+  EXPECT_FALSE(canContinueActiveTrajectoryAfterSwitchFailure(4.22, 1.0, 0.25, false, true, false, true));
+  EXPECT_FALSE(canContinueActiveTrajectoryAfterSwitchFailure(4.22, 1.0, 0.25, false, true, true, false));
+  EXPECT_FALSE(canContinueActiveTrajectoryAfterSwitchFailure(4.22, 1.0, 0.25, true, true, true, true));
+}

@@ -1,0 +1,35 @@
+{
+  "goal_lidar_m": [
+    3.0,
+    1.7763568394002505e-15,
+    0.6500000000000001
+  ],
+  "goal_ned_m": [
+    0.0016000000000017764,
+    2.9895,
+    -0.6219000000000001
+  ],
+  "start_source": "/inspection/ego_goal receive time (first healthy PX4 sample after goal; recorder missed pre-goal frame)",
+  "hover_ned_m": [
+    -0.03319454565644264,
+    -0.009951024316251278,
+    -0.48047587275505066
+  ],
+  "result": "settled",
+  "reference_outcome": "held requested goal",
+  "flight_window_end_s": 5.471007057394807,
+  "observed_healthy_s": 13.591053091234777,
+  "position_resets_inside_window": 0,
+  "reference_stop_s": 9.251034305000694,
+  "stable_arrival_s": 5.471007057394807,
+  "tracking_rmse_m": 0.0363320177961303,
+  "tracking_p95_m": 0.060666276123161236,
+  "tracking_max_m": 0.06307353905985133,
+  "last_healthy_goal_error_m": 0.009447746668135784,
+  "final_3s_p95_goal_error_m": 0.029460770109695198,
+  "goal_along_track_overshoot_m": 0.016222850146095653,
+  "hold_max_deviation_m": 0.03456242400000558,
+  "actual_speed_peak_mps": 0.9007354960219421,
+  "px4_acceleration_peak_mps2": 0.5018367120735616,
+  "offboard_or_local_validity_lost": false
+}

@@ -17,7 +17,7 @@
 #include "ego_planner/replan_prediction.h"
 #include "traj_utils/msg/multi_bsplines.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
-#include "traj_utils/msg/data_disp.hpp"
+#include "std_msgs/msg/bool.hpp"
 #include "std_msgs/msg/empty.hpp"
 #include "std_msgs/msg/string.hpp"
 #include "ego_planner/planner_manager.h"
@@ -51,13 +51,12 @@ namespace ego_planner
         /* planning utils */
         EGOPlannerManager::Ptr planner_manager_;
         PlanningVisualization::Ptr visualization_;
-        traj_utils::msg::DataDisp data_disp_;
         traj_utils::msg::MultiBsplines multi_bspline_msgs_buf_;
 
         /* parameters */
         int target_type_; // 1 mannual select, 2 hard code
         double no_replan_thresh_, replan_thresh_, goal_tolerance_, goal_speed_tolerance_, goal_stable_duration_;
-        bool goal_stability_enabled_{false};
+        std::optional<rclcpp::Time> terminal_started_, terminal_quiet_since_, next_normal_plan_;
         rclcpp::Time goal_stable_since_;
         bool goal_stability_started_{false};
         double replan_retry_interval_{0.25};
@@ -67,7 +66,7 @@ namespace ego_planner
         double waypoints_[50][3];
         int waypoint_num_, wp_id_;
         bool replan_from_odom_{false};
-        double planning_horizen_, planning_horizen_time_;
+        double planning_horizen_;
         double emergency_time_;
         bool flag_realworld_experiment_;
         bool enable_fail_safe_;
@@ -75,15 +74,31 @@ namespace ego_planner
         bool px4_stable_seen_{false};
         std::shared_ptr<const geometry_msgs::msg::PoseStamped> pending_waypoint_;
 
+        struct LocalTarget
+        {
+            Eigen::Vector3d position, velocity;
+            double progress;
+        };
+
         struct PendingSwitch
         {
             LocalTrajData trajectory;
+            LocalTarget target;
             int previous_id;
-            uint64_t map_generation, goal_generation;
-            bool ready{false}, committed{false}, cancelled{false};
+            uint64_t goal_generation;
+            bool committed{false}, authorized{false}, preparation_measured{false};
+            rclcpp::Time request;
         };
         std::optional<PendingSwitch> pending_switch_;
-        bool prediction_enabled_{false}, acceleration_prediction_{false}, acceleration_valid_{false};
+        rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr capability_lock_;
+        std::optional<rclcpp::Time> last_fsm_clock_;
+        bool braking_{false};
+        rclcpp::Publisher<std_msgs::msg::Empty>::SharedPtr brake_failure_pub_;
+        std::optional<rclcpp::Time> brake_stable_stamp_;
+        bool planner_fault_{false};
+        bool tryBrake();
+        void escalateBrakeFailure(const char* reason);
+        bool acceleration_valid_{false};
         double switch_lead_, switch_lateness_, prediction_age_, prediction_horizon_, prediction_map_age_;
         double switch_position_error_, switch_velocity_error_;
         uint64_t goal_generation_{0};
@@ -91,6 +106,7 @@ namespace ego_planner
         rclcpp::Subscription<traj_utils::msg::TrajectorySwitchStatus>::SharedPtr switch_status_sub_;
         bool schedulePredictedReplan();
         bool maintainSwitch();
+        void recoverFailedSwitch(const char* reason, bool activation_uncertain);
         void cancelSwitch();
         void switchStatus(const traj_utils::msg::TrajectorySwitchStatus& msg);
         traj_utils::msg::Bspline trajectoryMessage(LocalTrajData& trajectory) const;
@@ -108,12 +124,14 @@ namespace ego_planner
 
         Eigen::Vector3d init_pt_, start_pt_, start_vel_, start_acc_, start_yaw_; // start state
         Eigen::Vector3d end_pt_, end_vel_; // goal state
-        Eigen::Vector3d local_target_pt_, local_target_vel_; // local target state
+        Eigen::Vector3d local_target_pt_; // active local target
         std::vector<Eigen::Vector3d> wps_;
         int current_wp_;
 
         bool flag_escape_emergency_;
         int terminal_recovery_attempts_{0};
+        int new_plan_failures_{0};
+        void deferInitialPlan();
 
         /* ROS utils */
         rclcpp::Node::SharedPtr node_;
@@ -124,12 +142,12 @@ namespace ego_planner
         rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
         rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr emergency_sub_;
         rclcpp::Subscription<std_msgs::msg::String>::SharedPtr px4_status_sub_;
+        rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr takeoff_ready_sub_;
         rclcpp::Subscription<traj_utils::msg::MultiBsplines>::SharedPtr swarm_trajs_sub_;
         rclcpp::Subscription<traj_utils::msg::Bspline>::SharedPtr broadcast_bspline_sub_;
         rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr trigger_sub_;
 
         rclcpp::Publisher<traj_utils::msg::Bspline>::SharedPtr bspline_pub_;
-        rclcpp::Publisher<traj_utils::msg::DataDisp>::SharedPtr data_disp_pub_;
         rclcpp::Publisher<traj_utils::msg::MultiBsplines>::SharedPtr swarm_trajs_pub_;
         rclcpp::Publisher<traj_utils::msg::Bspline>::SharedPtr broadcast_bspline_pub_;
         rclcpp::Publisher<std_msgs::msg::Empty>::SharedPtr emergency_pub_;
@@ -147,11 +165,11 @@ namespace ego_planner
         /* return value: std::pair< Times of the same state be continuously called, current continuously called state > */
         void changeFSMExecState(FSM_EXEC_STATE new_state, string pos_call);
         std::pair<int, FSM_EXEC_STATE> timesOfConsecutiveStateCalls();
-        void printFSMExecState();
 
         void readGivenWps();
         void planNextWaypoint(Eigen::Vector3d next_wp);
-        void getLocalTarget();
+        LocalTarget selectLocalTarget(const Eigen::Vector3d& start) const;
+        void useLocalTarget(const LocalTarget& target);
 
         /* ROS functions */
         void execFSMCallback();

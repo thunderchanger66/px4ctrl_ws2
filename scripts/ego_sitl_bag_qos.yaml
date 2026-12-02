@@ -1,0 +1,32 @@
+# PX4 XRCE uses best-effort output. Apply these even if a topic is discovered
+# via its subscriber before its publisher appears in the recorder's graph.
+/fmu/out/vehicle_local_position_v1:
+  history: keep_last
+  depth: 20
+  reliability: best_effort
+  durability: volatile
+/fmu/out/vehicle_status_v4:
+  history: keep_last
+  depth: 20
+  reliability: best_effort
+  durability: volatile
+/fmu/out/vehicle_land_detected:
+  history: keep_last
+  depth: 20
+  reliability: best_effort
+  durability: volatile
+/fmu/in/vehicle_visual_odometry:
+  history: keep_last
+  depth: 10
+  reliability: best_effort
+  durability: volatile
+/diagnostics/gazebo_base_pose:
+  history: keep_last
+  depth: 10
+  reliability: best_effort
+  durability: volatile
+/fastlio2/world_cloud:
+  history: keep_last
+  depth: 2
+  reliability: best_effort
+  durability: volatile

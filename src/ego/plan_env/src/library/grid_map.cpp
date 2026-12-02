@@ -9,6 +9,10 @@ void GridMap::initMap(rclcpp::Node::SharedPtr node)
 {
     node_ = std::move(node);
 
+    vertical_inflation_cells_ = node_->declare_parameter("grid_map/vertical_inflation_cells", 1);
+    if (vertical_inflation_cells_ < 1 || vertical_inflation_cells_ > 8)
+        throw std::invalid_argument("grid map vertical inflation must be 1..8 cells");
+
     /* get parameter */
     double x_size, y_size, z_size;
     node_->declare_parameter("grid_map/resolution", -1.0);
@@ -132,7 +136,11 @@ void GridMap::initMap(rclcpp::Node::SharedPtr node)
 
     // LiDAR map input uses independent odometry and point-cloud subscriptions.
     indep_cloud_sub_ = node_->create_subscription<sensor_msgs::msg::PointCloud2>(
-        "grid_map/cloud", rclcpp::QoS(10), std::bind(&GridMap::cloudCallback, this, std::placeholders::_1));
+        "grid_map/cloud", rclcpp::SensorDataQoS().keep_last(2), std::bind(&GridMap::cloudCallback, this, std::placeholders::_1));
+
+    static_cloud_sub_ = node_->create_subscription<sensor_msgs::msg::PointCloud2>(
+        "grid_map/static_cloud", rclcpp::QoS(1).transient_local(),
+        std::bind(&GridMap::staticCloudCallback, this, std::placeholders::_1));
 
     indep_odom_sub_ = node_->create_subscription<nav_msgs::msg::Odometry>(
         "grid_map/odom", rclcpp::QoS(100).best_effort(), std::bind(&GridMap::odomCallback, this, std::placeholders::_1));
@@ -205,9 +213,31 @@ void GridMap::odomCallback(const nav_msgs::msg::Odometry::SharedPtr odom)
     const Eigen::Vector3d position(p.x, p.y, p.z);
     if (!position.allFinite() || !isInMap(position))
         return;
+    const auto now = node_->now();
+    const auto stamp = rclcpp::Time(odom->header.stamp, now.get_clock_type()).nanoseconds();
+    const auto receive = now.nanoseconds();
+    if (receive < last_odom_receive_ns_) last_odom_stamp_ns_ = 0;
+    if (stamp <= last_odom_stamp_ns_ || receive - stamp > 500000000LL ||
+        stamp - receive > 500000000LL) return;
+    last_odom_stamp_ns_ = stamp;
+    last_odom_receive_ns_ = receive;
     md_.lidar_pos_ = position;
-
     md_.has_odom_ = true;
+}
+
+void GridMap::staticCloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr& msg)
+{
+    if (msg->header.frame_id != mp_.frame_id_) return;
+    const auto now = node_->now();
+    const auto stamp = rclcpp::Time(msg->header.stamp, now.get_clock_type()).nanoseconds();
+    if (stamp <= 0 || stamp - now.nanoseconds() > 50000000LL ||
+        (static_stamp_ns_ <= now.nanoseconds() && stamp <= static_stamp_ns_)) return;
+    pcl::PointCloud<pcl::PointXYZ> cloud;
+    pcl::fromROSMsg(*msg, cloud);
+    static_cloud_ = std::move(cloud);
+    static_stamp_ns_ = stamp;
+    // Never advance map_generation_ or live scan time on static input. The
+    // next valid live scan applies the snapshot to its rolling window.
 }
 
 void GridMap::cloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr& img)
@@ -229,16 +259,35 @@ void GridMap::cloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr&
         return;
     }
 
-    if (latest_cloud.points.size() == 0)
-        return;
+    if (std::none_of(latest_cloud.points.begin(), latest_cloud.points.end(), [](const auto& p) {
+        return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
+    })) return;
 
     if (!md_.lidar_pos_.allFinite())
         return;
 
     const rclcpp::Time cloud_received = node_->now();
+    const auto receive = cloud_received.nanoseconds();
+    if (last_odom_receive_ns_ <= 0 || receive < last_odom_receive_ns_ ||
+        receive - last_odom_receive_ns_ > 500000000LL ||
+        receive - last_odom_stamp_ns_ > 500000000LL) return;
     const double now_sec = cloud_received.seconds();
     if (!std::isfinite(now_sec) || now_sec <= 0.0)
         return;
+    if (cloud_received.nanoseconds() < last_cloud_update_ns_)
+    {
+        std::fill(md_.cloud_hit_time_sec_.begin(), md_.cloud_hit_time_sec_.end(), 0.0);
+        std::fill(md_.occupancy_buffer_inflate_.begin(), md_.occupancy_buffer_inflate_.end(), 0);
+        md_.cloud_window_initialized_ = false;
+        last_cloud_stamp_ns_ = 0;
+        last_cloud_update_ns_ = 0;
+    }
+    {
+        const int64_t stamp = rclcpp::Time(img->header.stamp, cloud_received.get_clock_type()).nanoseconds();
+        const double age = (cloud_received.nanoseconds() - stamp) * 1e-9;
+        if (stamp <= last_cloud_stamp_ns_ || age < -0.05 || age > 0.50) return;
+        last_cloud_stamp_ns_ = stamp;
+    }
     last_cloud_update_ns_ = cloud_received.nanoseconds();
     ++map_generation_;
     Eigen::Vector3i min_idx, max_idx;
@@ -249,20 +298,32 @@ void GridMap::cloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr&
 
     // Keep recent hit voxels so a sparse scan does not erase walls that are
     // temporarily outside the current Livox return set.
-    for (const auto &pt : latest_cloud.points)
-    {
-        if (!std::isfinite(pt.x) || !std::isfinite(pt.y) || !std::isfinite(pt.z)) continue;
-        Eigen::Vector3d point(pt.x, pt.y, pt.z);
-        if (!isInMap(point) ||
-            ((point - md_.lidar_pos_).cwiseAbs().array() > mp_.local_update_range_.array()).any())
-            continue;
-        Eigen::Vector3i idx;
-        posToIndex(point, idx);
-        md_.cloud_hit_time_sec_[toAddress(idx)] = now_sec;
-    }
+    const auto addHits = [&](const auto& cloud) {
+        for (const auto& pt : cloud.points)
+        {
+            if (!std::isfinite(pt.x) || !std::isfinite(pt.y) || !std::isfinite(pt.z)) continue;
+            Eigen::Vector3d point(pt.x, pt.y, pt.z);
+            if (!isInMap(point) ||
+                ((point - md_.lidar_pos_).cwiseAbs().array() > mp_.local_update_range_.array()).any())
+                continue;
+            Eigen::Vector3i idx;
+            posToIndex(point, idx);
+            md_.cloud_hit_time_sec_[toAddress(idx)] = now_sec;
+        }
+    };
+    addHits(latest_cloud);
+    if (static_stamp_ns_ > 0 && static_stamp_ns_ <= receive) addHits(static_cloud_);
 
     const int inflate_steps = std::max(0, static_cast<int>(
         std::ceil(mp_.obstacles_inflation_ / mp_.resolution_)));
+    std::vector<Eigen::Vector2i> horizontal_inflation_offsets;
+    const double cell_cover = std::sqrt(2.0) * 0.5 * mp_.resolution_;
+    const double clearance = mp_.obstacles_inflation_ + cell_cover + 1e-9;
+    for (int dx = -inflate_steps; dx <= inflate_steps; ++dx)
+        for (int dy = -inflate_steps; dy <= inflate_steps; ++dy)
+            if (std::hypot(dx, dy) * mp_.resolution_ <= clearance)
+                horizontal_inflation_offsets.emplace_back(dx, dy);
+
     Eigen::Vector3i clear_min = min_idx;
     Eigen::Vector3i clear_max = max_idx;
     if (md_.cloud_window_initialized_)
@@ -270,7 +331,7 @@ void GridMap::cloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr&
         clear_min = clear_min.cwiseMin(md_.last_cloud_min_idx_);
         clear_max = clear_max.cwiseMax(md_.last_cloud_max_idx_);
     }
-    const Eigen::Vector3i padding(inflate_steps, inflate_steps, 1);
+    const Eigen::Vector3i padding(inflate_steps, inflate_steps, vertical_inflation_cells_);
     clear_min -= padding;
     clear_max += padding;
     boundIndex(clear_min);
@@ -293,14 +354,13 @@ void GridMap::cloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr&
                     md_.cloud_hit_time_sec_[address] = 0.0;
                     continue;
                 }
-                for (int dx = -inflate_steps; dx <= inflate_steps; ++dx)
-                    for (int dy = -inflate_steps; dy <= inflate_steps; ++dy)
-                        for (int dz = -1; dz <= 1; ++dz)
-                        {
-                            Eigen::Vector3i neighbor(x + dx, y + dy, z + dz);
-                            if (isInMap(neighbor))
-                                md_.occupancy_buffer_inflate_[toAddress(neighbor)] = 1;
-                        }
+                for (const auto& offset : horizontal_inflation_offsets)
+                    for (int dz = -vertical_inflation_cells_; dz <= vertical_inflation_cells_; ++dz)
+                    {
+                        Eigen::Vector3i neighbor(x + offset.x(), y + offset.y(), z + dz);
+                        if (isInMap(neighbor))
+                            md_.occupancy_buffer_inflate_[toAddress(neighbor)] = 1;
+                    }
             }
 
     md_.local_bound_min_ = clear_min;
@@ -374,7 +434,7 @@ void GridMap::publishMap()
 
 void GridMap::publishMapInflate(bool all_info)
 {
-    if (!md_.cloud_window_initialized_ || map_inf_pub_->get_subscription_count() == 0)
+    if (!md_.cloud_window_initialized_ || cloudAgeSeconds() > 0.5 || map_inf_pub_->get_subscription_count() == 0)
         return;
 
     pcl::PointXYZ pt;
@@ -418,7 +478,7 @@ void GridMap::publishMapInflate(bool all_info)
     sensor_msgs::msg::PointCloud2 cloud_msg;
 
     pcl::toROSMsg(cloud, cloud_msg);
-    cloud_msg.header.stamp = node_->now();
+    cloud_msg.header.stamp = rclcpp::Time(last_cloud_stamp_ns_, node_->get_clock()->get_clock_type());
     map_inf_pub_->publish(cloud_msg);
 
     // RCLCPP_INFO(rclcpp::get_logger("publishMapInflate"), "pub map");
@@ -426,12 +486,34 @@ void GridMap::publishMapInflate(bool all_info)
 
 bool GridMap::odomValid() { return md_.has_odom_; }
 
+bool GridMap::inflatedBoxFree(const Eigen::Vector3d& lower, const Eigen::Vector3d& upper,
+                              bool require_local_window)
+{
+    if (!lower.allFinite() || !upper.allFinite() || (lower.array() > upper.array()).any() ||
+        !isInMap(lower) || !isInMap(upper) || lower.z() < mp_.min_flight_height_) return false;
+    Eigen::Vector3i first, last;
+    posToIndex(lower, first);
+    posToIndex(upper, last);
+    if (!isInMap(first) || !isInMap(last) ||
+        (require_local_window && (!md_.cloud_window_initialized_ ||
+        (first.array() < md_.last_cloud_min_idx_.array()).any() ||
+        (last.array() > md_.last_cloud_max_idx_.array()).any()))) return false;
+    if ((last - first + Eigen::Vector3i::Ones()).cast<int64_t>().prod() > 256) return false;
+    for (int x = first.x(); x <= last.x(); ++x)
+        for (int y = first.y(); y <= last.y(); ++y)
+            for (int z = first.z(); z <= last.z(); ++z)
+                if (md_.occupancy_buffer_inflate_[toAddress(x, y, z)] != 0) return false;
+    return true;
+}
+
 double GridMap::cloudAgeSeconds() const
 {
     if (!node_ || last_cloud_update_ns_ <= 0)
         return std::numeric_limits<double>::infinity();
     const double age = static_cast<double>(node_->now().nanoseconds() - last_cloud_update_ns_) * 1e-9;
-    return std::isfinite(age) ? std::max(0.0, age) : std::numeric_limits<double>::infinity();
+    if (!std::isfinite(age) || age < 0.0) return std::numeric_limits<double>::infinity();
+    const double sample_age = static_cast<double>(node_->now().nanoseconds() - last_cloud_stamp_ns_) * 1e-9;
+    return std::max(age, sample_age);
 }
 
 Eigen::Vector3d GridMap::getOrigin() { return mp_.map_origin_; }

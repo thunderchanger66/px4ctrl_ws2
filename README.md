@@ -7,7 +7,7 @@
 ```bash
 source /opt/ros/jazzy/setup.bash
 cd ~/GRA_1/px4ctrl_ws2
-colcon build --packages-up-to controller --symlink-install
+colcon build --symlink-install
 source install/setup.bash
 ```
 
@@ -30,4 +30,15 @@ ros2 launch controller bringup.launch.py start_rviz:=true
 ros2 run controller manual_goal 4.0 -4.0 0.5 --auto-yaw
 ```
 
-控制器参数位于 `src/controller/config/px4ctrl_gra_mid360.yaml`。当前完整 bringup 的 EGO 参考上限为 `2.0 m/s`、`1.5 m/s²`、`4.0 m/s³`，适配器使用经 P03 重复验证的 `0.15 s` 有界加速度预览。P03 指标及调参过程见 [P03 调参报告](test/experiments/2026-11-26_p03_rmse_jerk_tuning/RESULTS.md)。
+这是唯一的 MID-360 X500 SITL 启动入口。EGO 的参考限值固定为 **1.0 m/s、0.8 m/s²、2.0 m/s³**；参数集中在 `src/controller/config/ego_mid360.yaml`，控制与推力标定在 `src/controller/config/px4ctrl_gra_mid360.yaml`。启动时统一校验两层限值。启动选项只用于选择 RViz 和连接端口。
+
+自动隔离测试与录包：
+
+```bash
+EGO_TEST_GOAL_X=10 EGO_TEST_GOAL_Y=0 bash scripts/run_ego_sitl_smoke.sh /tmp/ego-straight
+python3 scripts/analyze_straight_tracking.py /tmp/ego-straight --require-settled
+```
+
+RViz 恢复原来的 `lidar` 固定帧、白底和 Orbit 视角。红线是轨迹服务器已激活的样条，蓝线是 FAST-LIO 估计的已飞路线。临时候选不出现在红线上。
+
+见 [启动、算法流程和限值说明](docs/ego_engineering_workflow.md) 与 [本轮工程验收](test/experiments/2026-12-01_ego_engineering/RESULTS.md)。旧阶段报告保留作历史记录。

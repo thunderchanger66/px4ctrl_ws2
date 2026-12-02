@@ -2,6 +2,7 @@
 
 #include <Eigen/Core>
 #include <cmath>
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 
@@ -52,4 +53,17 @@ inline std::optional<Eigen::Vector3d> estimateAcceleration(
     const double alpha = -std::expm1(-dt / 0.10);
     return Eigen::Vector3d(filtered + alpha * (sample - filtered));
 }
+
+inline bool canContinueActiveTrajectoryAfterSwitchFailure(
+    double safe_remaining, double emergency_time, double retry_interval,
+    bool activation_uncertain, bool state_fresh, bool map_fresh, bool vehicle_clear)
+{
+    if (activation_uncertain || !state_fresh || !map_fresh || !vehicle_clear ||
+        !std::isfinite(safe_remaining) || !std::isfinite(emergency_time) ||
+        !std::isfinite(retry_interval) || safe_remaining < 0.0 ||
+        emergency_time < 0.0 || retry_interval < 0.0)
+        return false;
+    return safe_remaining > emergency_time + std::max(0.10, retry_interval);
+}
+
 }

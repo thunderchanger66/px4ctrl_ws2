@@ -1,0 +1,35 @@
+{
+  "goal_lidar_m": [
+    10.0,
+    0.0,
+    0.5
+  ],
+  "goal_ned_m": [
+    0.001,
+    9.9898,
+    -0.5548
+  ],
+  "start_source": "first EGO plan log (recorder missed goal publication)",
+  "hover_ned_m": [
+    -0.0383499339222908,
+    -0.015064943581819534,
+    -0.5308694243431091
+  ],
+  "result": "settled",
+  "reference_outcome": "held requested goal",
+  "flight_window_end_s": 11.3849702586388,
+  "observed_healthy_s": 22.144982970903676,
+  "position_resets_inside_window": 0,
+  "reference_stop_s": 10.304960734951743,
+  "stable_arrival_s": 11.3849702586388,
+  "tracking_rmse_m": 0.08801971620753277,
+  "tracking_p95_m": 0.16228860549878368,
+  "tracking_max_m": 0.17024538606078896,
+  "last_healthy_goal_error_m": 0.012171366892286598,
+  "final_3s_p95_goal_error_m": 0.016345921095756746,
+  "goal_along_track_overshoot_m": 0.023122966143308166,
+  "hold_max_deviation_m": 0.12628566549513998,
+  "actual_speed_peak_mps": 2.0755588760235737,
+  "px4_acceleration_peak_mps2": 1.7411469539688142,
+  "offboard_or_local_validity_lost": false
+}

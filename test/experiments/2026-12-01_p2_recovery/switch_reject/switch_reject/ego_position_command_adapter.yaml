@@ -1,0 +1,16 @@
+/ego_position_command_adapter:
+  ros__parameters:
+    alignment_stationary_speed_mps: 0.2
+    command_topic: /drone_0_planning/pos_cmd
+    desired_state_topic: /controller/desired_state
+    max_reference_acceleration_mps2: 1.8
+    max_reference_jerk_mps3: 5.0
+    odom_topic: /fastlio2/lio_odom
+    px4_local_position_topic: /fmu/out/vehicle_local_position_v1
+    source_frame: lidar
+    start_type_description_service: true
+    state_timeout_sec: 0.5
+    status_topic: /controller/reference_adapter_status
+    target_frame: px4_local_ned
+    use_sim_time: true
+

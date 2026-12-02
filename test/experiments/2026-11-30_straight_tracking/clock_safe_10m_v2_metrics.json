@@ -1,0 +1,35 @@
+{
+  "goal_lidar_m": [
+    10.0,
+    0.0,
+    0.5
+  ],
+  "goal_ned_m": [
+    -0.0037,
+    9.9924,
+    -0.507
+  ],
+  "start_source": "/goal_pose receive time",
+  "hover_ned_m": [
+    -0.02917228452861309,
+    0.05987301096320152,
+    -0.4850131869316101
+  ],
+  "result": "settled",
+  "reference_outcome": "held requested goal",
+  "flight_window_end_s": 11.620497231408855,
+  "observed_healthy_s": 19.200513562813182,
+  "position_resets_inside_window": 0,
+  "reference_stop_s": 10.340498550638713,
+  "stable_arrival_s": 11.620497231408855,
+  "tracking_rmse_m": 0.07725393574685023,
+  "tracking_p95_m": 0.13000658615549768,
+  "tracking_max_m": 0.1449148719628195,
+  "last_healthy_goal_error_m": 0.015065553155305922,
+  "final_3s_p95_goal_error_m": 0.021496366812969455,
+  "goal_along_track_overshoot_m": 0.021353029570801582,
+  "hold_max_deviation_m": 0.13185128844231572,
+  "actual_speed_peak_mps": 1.9475091399660234,
+  "px4_acceleration_peak_mps2": 1.6774048544936087,
+  "offboard_or_local_validity_lost": false
+}

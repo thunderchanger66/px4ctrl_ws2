@@ -1,0 +1,1 @@
+/home/thunder/inspection_ws/log/ego_sitl_20261201_191208
