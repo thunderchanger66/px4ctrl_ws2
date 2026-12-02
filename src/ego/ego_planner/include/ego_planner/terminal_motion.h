@@ -23,6 +23,44 @@ inline FeasibilityLimits terminalLimits(FeasibilityLimits limits)
     return limits;
 }
 
+// Lengthen only the tail's knot spans. The cubic remains C²; fully
+// unchanged leading knots preserve the incoming handoff exactly. Nonuniform
+// knots can change the geometry, so callers must recheck the entire spline.
+inline std::optional<UniformBspline> softenTerminalApproach(UniformBspline& source, double stretch)
+{
+    constexpr double approach_distance = 1.20;
+    constexpr int degree = 3;
+    auto knots = source.getKnot();
+    const Eigen::Index end = knots.size() - degree - 1;
+    if (end < 8 || !(stretch > 1.0) || !std::isfinite(stretch)) return std::nullopt;
+    const auto initial = splineBoundary(source, 0.0);
+    const auto terminal = splineBoundary(source, source.getTimeSum());
+    if (!matchesBoundary(terminal, {terminal.p, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero()}))
+        return std::nullopt;
+
+    auto retimed = knots;
+    bool in_approach = true;
+    Eigen::VectorXd scale = Eigen::VectorXd::Ones(knots.size());
+    for (Eigen::Index i = end - 1; i >= 5 && in_approach; --i)
+    {
+        const auto p = source.evaluateDeBoorT(0.5 * (knots(i) + knots(i + 1)) - knots(degree));
+        const double distance = (terminal.p - p).norm();
+        in_approach = std::isfinite(distance) && distance < approach_distance;
+        if (!in_approach) break;
+        const double u = 1.0 - distance / approach_distance;
+        scale(i) += (stretch - 1.0) * u * u * (3.0 - 2.0 * u);
+    }
+    for (Eigen::Index i = 5; i + 1 < knots.size(); ++i)
+        retimed(i + 1) = retimed(i) + scale(std::min(i, end - 1)) * (knots(i + 1) - knots(i));
+    if (retimed(end) <= knots(end) + 1e-6) return std::nullopt;
+    auto candidate = source;
+    candidate.setKnot(retimed);
+    if (!matchesBoundary(splineBoundary(candidate, 0.0), initial) ||
+        !matchesBoundary(splineBoundary(candidate, candidate.getTimeSum()), terminal))
+        return std::nullopt;
+    return candidate;
+}
+
 // Preserve the measured entry state; only the destination is at rest.
 // Time growth relaxes the polynomial seed, not the validation limits.
 template <typename CollisionFree>

@@ -113,7 +113,7 @@ namespace ego_planner
     bool EGOPlannerManager::reboundReplan(Eigen::Vector3d start_pt, Eigen::Vector3d start_vel,
                                           Eigen::Vector3d start_acc, Eigen::Vector3d local_target_pt,
                                           Eigen::Vector3d local_target_vel, bool flag_polyInit,
-                                          bool flag_randomPolyTraj)
+                                          int seed_variant, std::optional<double> previous_seed_time)
     {
         using SteadyClock = std::chrono::steady_clock;
         const uint64_t plan_id = ++next_plan_attempt_id_;
@@ -156,13 +156,13 @@ namespace ego_planner
         RCLCPP_INFO(rclcpp::get_logger("EGOPlannerManager"),
             "EGO_PLAN_EVENT plan_id=%llu event=start frame=%s profile=%s "
             "start_p=[%.3f,%.3f,%.3f] start_v=[%.3f,%.3f,%.3f] start_a=[%.3f,%.3f,%.3f] "
-            "local_goal=[%.3f,%.3f,%.3f] distance=%.3f "
+            "local_goal=[%.3f,%.3f,%.3f] distance=%.3f seed_variant=%d "
             "limits=[%.3f m/s, %.3f m/s2, %.3f m/s3] map_generation=%llu map_age_sec=%.3f",
             static_cast<unsigned long long>(plan_id), grid_map_->frameId().c_str(), profile_name,
             start_pt.x(), start_pt.y(), start_pt.z(), start_vel.x(), start_vel.y(), start_vel.z(),
             start_acc.x(), start_acc.y(), start_acc.z(),
             local_target_pt.x(), local_target_pt.y(), local_target_pt.z(),
-            (start_pt-local_target_pt).norm(), pp_.max_vel_, pp_.max_acc_, pp_.max_jerk_,
+            (start_pt-local_target_pt).norm(), seed_variant, pp_.max_vel_, pp_.max_acc_, pp_.max_jerk_,
             static_cast<unsigned long long>(grid_map_->generation()), grid_map_->cloudAgeSeconds());
         if (!start_pt.allFinite() || !local_target_pt.allFinite() ||
             !grid_map_->isInMap(start_pt) || !grid_map_->isInMap(local_target_pt))
@@ -181,7 +181,6 @@ namespace ego_planner
         {
             cout << "Close to goal" << endl;
             rejection_reason = "zero_length_local_goal";
-            continous_failures_count_++;
             return false;
         }
 
@@ -228,29 +227,26 @@ namespace ego_planner
                     std::sqrt(5.774 * dist / pp_.max_acc_),
                     std::cbrt(60.0 * dist / pp_.max_jerk_)});
 
-                if (!flag_randomPolyTraj)
-                // false生成一段单一的多项式轨迹，true生成一个包含随机插入点的轨迹
+                if (seed_variant == 0)
                 {
                     gl_traj = PolynomialTraj::one_segment_traj_gen(start_pt, start_vel, start_acc, local_target_pt,
                                                                    local_target_vel, Eigen::Vector3d::Zero(), time);
                 }
                 else
                 {
-                    const Eigen::Vector3d direction = (start_pt - local_target_pt) / dist;
-                    Eigen::Vector3d horizen_dir = direction.cross(Eigen::Vector3d::UnitZ());
-                    if (horizen_dir.squaredNorm() < 1e-12)
-                        horizen_dir = direction.unitOrthogonal();
-                    else
-                        horizen_dir.normalize();
-                    const Eigen::Vector3d vertical_dir = direction.cross(horizen_dir);
-                    Eigen::Vector3d random_inserted_pt = (start_pt + local_target_pt) / 2 +
-                        (((double)rand()) / RAND_MAX - 0.5) * (start_pt - local_target_pt).norm() * horizen_dir * 0.8 *
-                        (-0.978 / (continous_failures_count_ + 0.989) + 0.989) +
-                        (((double)rand()) / RAND_MAX - 0.5) * (start_pt - local_target_pt).norm() * vertical_dir * 0.4 *
-                        (-0.978 / (continous_failures_count_ + 0.989) + 0.989);
+                    // Prefer horizontal detours, then try explicit 3D seeds.
+                    const int variant = (seed_variant - 1) % 8;
+                    Eigen::Vector3d side = direction_to_goal.cross(Eigen::Vector3d::UnitZ());
+                    if (side.squaredNorm() < 1e-12) side = Eigen::Vector3d::UnitX();
+                    else side.normalize();
+                    const bool vertical = variant >= 4;
+                    const Eigen::Vector3d normal = vertical ? direction_to_goal.cross(side) : side;
+                    const bool wide = (variant / 2) % 2 != 0;
+                    const double shift = std::min((wide ? 0.30 : 0.15) * dist, wide ? 1.50 : 0.75);
                     Eigen::MatrixXd pos(3, 3);
                     pos.col(0) = start_pt;
-                    pos.col(1) = random_inserted_pt;
+                    pos.col(1) = (start_pt + local_target_pt) * 0.5 +
+                        (variant % 2 == 0 ? shift : -shift) * normal;
                     pos.col(2) = local_target_pt;
                     Eigen::VectorXd t(2);
                     t(0) = t(1) = time / 2;
@@ -285,7 +281,10 @@ namespace ego_planner
             else // Initial path generated from previous trajectory.
             {
                 const double duration = local_data_.duration_;
-                const double t_cur = std::clamp((clock_->now() - local_data_.start_time_).seconds(), 0.0, duration);
+                // A scheduled replan starts ahead of current execution time.
+                // Sampling the previous spline before that boundary seeds a backward step.
+                const double seed_time = previous_seed_time.value_or((clock_->now() - local_data_.start_time_).seconds());
+                const double t_cur = std::clamp(seed_time, 0.0, duration);
                 std::vector<double> arc{0.0};
                 std::vector<Eigen::Vector3d> segment{start_pt};
                 const auto append = [&](const Eigen::Vector3d& point) {
@@ -409,7 +408,6 @@ namespace ego_planner
         if (!flag_step_1_success)
         {
             rejection_reason = "rebound_optimizer_failed";
-            continous_failures_count_++;
             return false;
         }
 
@@ -489,11 +487,24 @@ namespace ego_planner
 
             constexpr int kRetimingAttempts = 8;
             const double initial_scale = minimum_scale;
-            double fitted_dt = ts * minimum_scale * 1.01;
+            double fitted_dt = ts * std::min(feasibility_limits_.max_time_scale, minimum_scale * 1.01);
+            const KinematicState start{start_pt, start_vel, start_acc};
+            const KinematicState end{local_target_pt, local_target_vel, Eigen::Vector3d::Zero()};
             for (int attempt = 0; attempt < kRetimingAttempts && !feasible; ++attempt)
             {
                 if (fitted_dt > ts * feasibility_limits_.max_time_scale)
                     break;
+                auto preserved = retimeUniformCubic(ctrl_pts, fitted_dt, start, end);
+                double preserved_scale = 1.0;
+                if (dynamically_feasible(preserved, preserved_scale) && collisionFree(preserved))
+                {
+                    pos = std::move(preserved);
+                    feasible = true;
+                    RCLCPP_INFO(rclcpp::get_logger("EGOPlannerManager"),
+                        "EGO_RETIME plan_id=%llu mode=preserve_polygon scale=%.4f",
+                        static_cast<unsigned long long>(plan_id), fitted_dt / ts);
+                    break;
+                }
                 Eigen::MatrixXd controls;
                 if (!UniformBspline::parameterizeToBspline(fitted_dt, samples,
                                                             start_end_derivatives, controls))
@@ -589,12 +600,30 @@ namespace ego_planner
             RCLCPP_WARN(rclcpp::get_logger("EGOPlannerManager"),
                         "Rejecting final spline: %s",
                         feasible ? "inflated occupancy or map bounds" : "no fit met the dynamic and occupancy limits");
-            continous_failures_count_++;
             return false;
         }
 
         // t_refine = ros::Time::now() - t_start;
         t_refine = clock_->now() - t_start;
+
+        // Only a full-goal spline with a stationary endpoint gets a slow
+        // approach. Leave rolling horizon boundaries and braking unchanged.
+        if (pp_.drone_id == 0 && local_target_vel.isZero(1e-6) &&
+            (local_target_pt - global_data_.global_traj_.evaluate(global_data_.global_duration_)).norm() < 1e-3)
+        {
+            const double original_duration = pos.getTimeSum();
+            for (double stretch : {2.0, 1.6, 1.3})
+            {
+                auto approach = softenTerminalApproach(pos, stretch);
+                double scale = 1.0;
+                if (!approach || !dynamically_feasible(*approach, scale) || !collisionFree(*approach)) continue;
+                pos = std::move(*approach);
+                RCLCPP_INFO(rclcpp::get_logger("EGOPlannerManager"),
+                    "EGO_TERMINAL_APPROACH plan_id=%llu added_sec=%.3f",
+                    static_cast<unsigned long long>(plan_id), pos.getTimeSum() - original_duration);
+                break;
+            }
+        }
 
         // Save planned results only after the dynamic and collision validator passes.
         updateTrajInfo(pos, clock_->now());
@@ -626,8 +655,6 @@ namespace ego_planner
         cout << "total time:\033[42m" << (t_init + t_opt + t_refine).seconds() << "\033[0m,optimize:" << (t_init +
             t_opt).seconds() << ",refine:" << t_refine.seconds() << ",avg_time=" << sum_time / count_success << endl;
 
-        // success. YoY
-        continous_failures_count_ = 0;
         return true;
     }
 

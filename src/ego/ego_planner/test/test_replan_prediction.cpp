@@ -19,8 +19,9 @@ TEST(ReplanPrediction, RejectStaleFutureBadClockAndNonFinite) {
 TEST(ReplanPrediction, BoundedAccelerationEstimator) {
   auto a=ego_planner::estimateAcceleration({0.1,0,0},{0,0,0},{0,0,0},0.1,2);
   ASSERT_TRUE(a); EXPECT_GT(a->x(),0); EXPECT_LT(a->x(),1.0);
-  EXPECT_FALSE(ego_planner::estimateAcceleration({},{},{},0,2));
-  EXPECT_FALSE(ego_planner::estimateAcceleration({100,0,0},{},{},0.1,2));
+  const Eigen::Vector3d zero = Eigen::Vector3d::Zero();
+  EXPECT_FALSE(ego_planner::estimateAcceleration(zero,zero,zero,0,2));
+  EXPECT_FALSE(ego_planner::estimateAcceleration({100,0,0},zero,zero,0.1,2));
 }
 
 TEST(ReplanPrediction, ContinueCertifiedOldPathAfterRejectedCandidate)
@@ -31,4 +32,23 @@ TEST(ReplanPrediction, ContinueCertifiedOldPathAfterRejectedCandidate)
   EXPECT_FALSE(canContinueActiveTrajectoryAfterSwitchFailure(4.22, 1.0, 0.25, false, true, false, true));
   EXPECT_FALSE(canContinueActiveTrajectoryAfterSwitchFailure(4.22, 1.0, 0.25, false, true, true, false));
   EXPECT_FALSE(canContinueActiveTrajectoryAfterSwitchFailure(4.22, 1.0, 0.25, true, true, true, true));
+}
+
+TEST(ReplanPrediction, FinishCertifiedStopEvenWhenTooLateToRetryInFlight)
+{
+  using ego_planner::canFinishActiveTrajectoryAfterSwitchFailure;
+  const KinematicState stop{{3.701, -1.303, 0.457}, {0, 0, 0}, {0, 0, 0}};
+  EXPECT_TRUE(canFinishActiveTrajectoryAfterSwitchFailure(6.458, 7.450, 7.450, stop, false, true, true, true));
+  EXPECT_TRUE(canFinishActiveTrajectoryAfterSwitchFailure(7.600, 7.450, 7.450, stop, false, true, true, true));
+  EXPECT_FALSE(canFinishActiveTrajectoryAfterSwitchFailure(6.458, 7.450, 7.449, stop, false, true, true, true));
+  EXPECT_FALSE(canFinishActiveTrajectoryAfterSwitchFailure(6.458, 7.450, 7.450, stop, true, true, true, true));
+  EXPECT_FALSE(canFinishActiveTrajectoryAfterSwitchFailure(6.458, 7.450, 7.450, stop, false, false, true, true));
+  EXPECT_FALSE(canFinishActiveTrajectoryAfterSwitchFailure(6.458, 7.450, 7.450, stop, false, true, false, true));
+  EXPECT_FALSE(canFinishActiveTrajectoryAfterSwitchFailure(6.458, 7.450, 7.450, stop, false, true, true, false));
+  auto moving = stop;
+  moving.v.x() = 0.2;
+  EXPECT_FALSE(canFinishActiveTrajectoryAfterSwitchFailure(6.458, 7.450, 7.450, moving, false, true, true, true));
+  moving.v.setZero();
+  moving.a.y() = 0.2;
+  EXPECT_FALSE(canFinishActiveTrajectoryAfterSwitchFailure(6.458, 7.450, 7.450, moving, false, true, true, true));
 }

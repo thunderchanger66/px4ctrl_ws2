@@ -56,6 +56,24 @@ inline std::optional<UniformBspline> withContinuousStart(UniformBspline& candida
     return bridge;
 }
 
+// Keep the optimizer's interior polygon when changing the uniform knot span.
+// At a cubic endpoint p=(q0+4q1+q2)/6, v=(q2-q0)/(2h),
+// a=(q0-2q1+q2)/h². Re-lock both boundaries before dynamic and map checks.
+inline UniformBspline retimeUniformCubic(const Eigen::MatrixXd& controls, double span,
+                                       const KinematicState& start, const KinematicState& end)
+{
+    Eigen::MatrixXd retimed = controls;
+    const auto lock = [&](Eigen::Index i, const KinematicState& state) {
+        const Eigen::Vector3d offset = (span * span / 3.0) * state.a;
+        retimed.col(i) = state.p + offset - span * state.v;
+        retimed.col(i + 1) = state.p - 0.5 * offset;
+        retimed.col(i + 2) = state.p + offset + span * state.v;
+    };
+    lock(0, start);
+    lock(retimed.cols() - 3, end);
+    return UniformBspline(retimed, 3, span);
+}
+
 // Additional tracking reserve for a brake, on top of map inflation.
 inline const Eigen::Vector3d kBrakeTrackingReserve{0.32, 0.32, 0.12};
 inline constexpr double kBrakeStopSpeed = 0.10;

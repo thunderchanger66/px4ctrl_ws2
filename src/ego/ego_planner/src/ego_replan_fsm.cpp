@@ -311,6 +311,7 @@ namespace ego_planner
             return;
         }
         cancelSwitch();
+        finish_active_.reset();
         ++goal_generation_;
         new_plan_failures_ = 0;
         terminal_recovery_attempts_ = 0;
@@ -741,23 +742,14 @@ namespace ego_planner
 
     void EGOReplanFSM::changeFSMExecState(FSM_EXEC_STATE new_state, string pos_call)
     {
-        if (new_state == exec_state_)
-            continously_called_times_++;
-        else
-            continously_called_times_ = 1;
-
         static string state_str[8] = {
             "INIT", "WAIT_TARGET", "GEN_NEW_TRAJ", "REPLAN_TRAJ", "EXEC_TRAJ", "EMERGENCY_STOP", "SEQUENTIAL_START"
         };
         int pre_s = int(exec_state_);
         exec_state_ = new_state;
+        if (new_state != EXEC_TRAJ) finish_active_.reset();
         if (new_state == EMERGENCY_STOP) cancelSwitch();
         cout << "[" + pos_call + "]: from " + state_str[pre_s] + " to " + state_str[int(new_state)] << endl;
-    }
-
-    std::pair<int, EGOReplanFSM::FSM_EXEC_STATE> EGOReplanFSM::timesOfConsecutiveStateCalls()
-    {
-        return std::pair(continously_called_times_, exec_state_);
     }
 
     void EGOReplanFSM::execFSMCallback()
@@ -962,6 +954,11 @@ namespace ego_planner
                 t_cur = std::clamp(t_cur, 0.0, info->duration_);
 
                 Eigen::Vector3d pos = info->position_traj_.evaluateDeBoorT(t_cur);
+                if (finish_active_)
+                {
+                    resumeAfterActiveStop(*info, elapsed, pos);
+                    break;
+                }
 
                 /* && (end_pt_ - pos).norm() < 0.5 */
                 if ((target_type_ == TARGET_TYPE::PRESET_TARGET) &&
@@ -1016,7 +1013,7 @@ namespace ego_planner
                         else if (!terminal_quiet_since_) terminal_quiet_since_ = last_odom_stamp_;
                         const bool persistently_quiet = terminal_quiet_since_ &&
                             (last_odom_stamp_ - *terminal_quiet_since_).seconds() >= 0.70;
-                        const bool endpoint_reference = reference_error <= goal_tolerance_;
+                        const bool endpoint_reference = reference_error <= 1e-3;
                         const bool near_goal = goal_error <= 1.25 * goal_tolerance_;
                         if ((time_now - *terminal_started_).seconds() > kTerminalBudgetSec)
                         {
@@ -1037,11 +1034,11 @@ namespace ego_planner
                             else publishHoldTrajectory();
                             goto force_return;
                         }
-                        // A few millimetres outside the arrival tube do not
-                        // justify a new reference jump while already holding the goal.
-                        const double wait = endpoint_reference ? 1.35 : 0.70;
-                        if ((endpoint_reference && near_goal) || !persistently_quiet ||
-                            elapsed < info->duration_ + wait || terminal_recovery_attempts_ >= kTerminalAttempts)
+                        // A spline ending at the exact target is already a
+                        // position controller command. Re-seeding from measured
+                        // position would move that command away from the goal.
+                        if (endpoint_reference || !persistently_quiet ||
+                            elapsed < info->duration_ + 0.70 || terminal_recovery_attempts_ >= kTerminalAttempts)
                             goto force_return;
 
                         ++terminal_recovery_attempts_;
@@ -1133,19 +1130,9 @@ namespace ego_planner
         start_pt_ = odom_pos_;
         start_vel_ = odom_vel_;
         start_acc_.setZero();
-        bool flag_random_poly_init;
-        if (timesOfConsecutiveStateCalls().first == 1)
-            flag_random_poly_init = false;
-        else
-            flag_random_poly_init = true;
-
         for (int i = 0; i < trial_times; i++)
         {
-            // If an initial guess stalls in the optimizer, try the other
-            // initializer before repeating the same strategy.
-            const bool random_init = i == 1 ? !flag_random_poly_init :
-                (i == 0 ? flag_random_poly_init : true);
-            if (callReboundReplan(true, random_init))
+            if (callReboundReplan(true, i % 9))
             {
                 return true;
             }
@@ -1197,16 +1184,16 @@ namespace ego_planner
                         position_lag, velocity_lag);
         }
 
-        bool success = callReboundReplan(false, false);
+        bool success = callReboundReplan(false);
 
         if (!success)
         {
-            success = callReboundReplan(true, false);
+            success = callReboundReplan(true);
             if (!success)
             {
-                for (int i = 0; i < trial_times; i++)
+                for (int i = 0; i < std::max(2, trial_times); i++)
                 {
-                    success = callReboundReplan(true, true);
+                    success = callReboundReplan(true, 1 + i % 8);
                     if (success)
                         break;
                 }
@@ -1345,13 +1332,13 @@ namespace ego_planner
         }
     }
 
-    bool EGOReplanFSM::callReboundReplan(bool flag_use_poly_init, bool flag_randomPolyTraj)
+    bool EGOReplanFSM::callReboundReplan(bool flag_use_poly_init, int seed_variant)
     {
         const auto target = selectLocalTarget(start_pt_);
 
         bool plan_and_refine_success =
             planner_manager_->reboundReplan(start_pt_, start_vel_, start_acc_, target.position, target.velocity,
-                                            (have_new_target_ || flag_use_poly_init), flag_randomPolyTraj);
+                                            (have_new_target_ || flag_use_poly_init), seed_variant);
         have_new_target_ = false;
 
         cout << "refine_success=" << plan_and_refine_success << endl;
@@ -1580,6 +1567,8 @@ namespace ego_planner
                 return;
             }
             useLocalTarget(pending_switch_->target);
+            have_new_target_ = false;
+            finish_active_.reset();
             planner_manager_->local_data_ = std::move(candidate);
             pending_switch_.reset();
             changeFSMExecState(EXEC_TRAJ, "P2_SWITCH_ACTIVE");
@@ -1607,14 +1596,29 @@ namespace ego_planner
         const double t = (now - old.start_time_).seconds();
         const bool state_fresh = odometryFresh();
         const double map_age = planner_manager_->grid_map_->cloudAgeSeconds();
+        auto& map = *planner_manager_->grid_map_;
         const bool map_fresh = map_age <= prediction_map_age_;
-        const bool vehicle_clear = planner_manager_->grid_map_->isInMap(odom_pos_) &&
-            planner_manager_->grid_map_->getInflateOccupancy(odom_pos_) == 0;
+        const bool vehicle_clear = map.isInMap(odom_pos_) && map.getInflateOccupancy(odom_pos_) == 0;
         double safe_until = t;
-        if (!activation_uncertain && t >= 0.0 && t < old.duration_ &&
-            state_fresh && map_fresh && vehicle_clear)
+        bool finish = false;
+        if (!activation_uncertain && old.traj_id_ > 0 && std::isfinite(t) && t >= 0.0 &&
+            std::isfinite(old.duration_) && old.duration_ > 0.0 && state_fresh && map_fresh && vehicle_clear)
         {
-            safe_until = planner_manager_->safePrefix(old.position_traj_, t, old.duration_);
+            const double current = std::min(t, old.duration_);
+            safe_until = planner_manager_->safePrefix(old.position_traj_, current, old.duration_);
+            if (have_target_ && safe_until >= old.duration_)
+            {
+                const KinematicState endpoint{
+                    old.position_traj_.evaluateDeBoorT(old.duration_),
+                    old.velocity_traj_.evaluateDeBoorT(old.duration_),
+                    old.acceleration_traj_.evaluateDeBoorT(old.duration_)};
+                const Eigen::Vector3d ref = old.position_traj_.evaluateDeBoorT(current);
+                const bool tracking_clear = (ref - odom_pos_).norm() <= switch_position_error_ &&
+                    map.inflatedBoxFree(ref.cwiseMin(odom_pos_), ref.cwiseMax(odom_pos_), true);
+                finish = planner_manager_->collisionFreeWindow(old.position_traj_, old.duration_, old.duration_) &&
+                    canFinishActiveTrajectoryAfterSwitchFailure(t, old.duration_, safe_until, endpoint,
+                        activation_uncertain, state_fresh, map_fresh, tracking_clear);
+            }
         }
         const double safe_remaining = std::max(0.0, safe_until - std::max(0.0, t));
         // A rejected offer does not invalidate the active trajectory. Continue
@@ -1625,17 +1629,104 @@ namespace ego_planner
             canContinueActiveTrajectoryAfterSwitchFailure(safe_remaining, emergency_time_,
                 replan_retry_interval_, activation_uncertain, state_fresh, map_fresh, vehicle_clear);
         RCLCPP_WARN(node_->get_logger(),
-            "%s keep_active=%d activation_uncertain=%d safe_remaining=%.3f retry_window=%.3f "
+            "%s keep_active=%d finish_active=%d activation_uncertain=%d safe_remaining=%.3f retry_window=%.3f "
             "odom_fresh=%d map_fresh=%d map_age=%.3f vehicle_clear=%d speed=%.3f",
-            reason, keep, activation_uncertain, safe_remaining, retry_window,
+            reason, keep || finish, !keep && finish, activation_uncertain, safe_remaining, retry_window,
             state_fresh, map_fresh, map_age, vehicle_clear, odom_vel_.norm());
         if (keep) {
             next_plan_attempt_ = now + rclcpp::Duration::from_seconds(
                 std::min(replan_retry_interval_, std::max(0.05, safe_remaining - emergency_time_)));
             changeFSMExecState(EXEC_TRAJ, reason);
+        } else if (finish) {
+            finish_active_.emplace();
+            next_plan_attempt_ = now;
+            changeFSMExecState(EXEC_TRAJ, "P2_FINISH_ACTIVE");
         } else {
             changeFSMExecState(EMERGENCY_STOP, reason);
             publishHoldTrajectory();
+        }
+    }
+
+    void EGOReplanFSM::resumeAfterActiveStop(LocalTrajData& old, double elapsed,
+                                             const Eigen::Vector3d& reference)
+    {
+        const auto now = node_->now();
+        auto& map = *planner_manager_->grid_map_;
+        const double error = (reference - odom_pos_).norm();
+        if (!have_target_ || map.cloudAgeSeconds() > prediction_map_age_ ||
+            !(error <= switch_position_error_) ||
+            !map.inflatedBoxFree(reference.cwiseMin(odom_pos_), reference.cwiseMax(odom_pos_), true))
+        {
+            changeFSMExecState(EMERGENCY_STOP, "P2_FINISH_UNSAFE");
+            publishHoldTrajectory();
+            return;
+        }
+        // The collision timer keeps checking the remaining path in flight.
+        // Once it ends, traj_server holds this same reference with v=a=0.
+        if (elapsed < old.duration_) return;
+        if (!planner_manager_->collisionFreeWindow(old.position_traj_, old.duration_, old.duration_))
+        {
+            changeFSMExecState(EMERGENCY_STOP, "P2_FINISH_ENDPOINT_UNSAFE");
+            publishHoldTrajectory();
+            return;
+        }
+        auto& stable_since = finish_active_->stable_since;
+        const double speed = odom_vel_.norm();
+        if (speed <= kBrakeStopSpeed && error <= kBrakeStopError)
+        {
+            if (!stable_since) stable_since = last_odom_stamp_;
+            if ((last_odom_stamp_ - *stable_since).seconds() >= kBrakeDwell && now >= next_plan_attempt_ &&
+                elapsed < old.duration_ + kBrakeRecoveryBudget)
+            {
+                if ((end_pt_ - reference).norm() <= goal_tolerance_ &&
+                    (end_pt_ - odom_pos_).norm() <= goal_tolerance_)
+                {
+                    local_target_pt_ = end_pt_;
+                    have_new_target_ = false;
+                    finish_active_.reset();
+                    return;
+                }
+                // Seed at the held reference, after validating the measured
+                // state. Starting at measured p would step the position command.
+                start_pt_ = reference;
+                start_vel_.setZero();
+                start_acc_.setZero();
+                const int old_id = old.traj_id_;
+                if (callReboundReplan(true, new_plan_failures_))
+                {
+                    new_plan_failures_ = 0;
+                    replan_from_odom_ = false;
+                    flag_escape_emergency_ = true;
+                    publishSwarmTrajs(false);
+                    RCLCPP_INFO(node_->get_logger(), "P2_RESUME_FROM_STOP old_id=%d new_id=%d error=%.3f speed=%.3f",
+                        old_id, planner_manager_->local_data_.traj_id_, error, speed);
+                    return;
+                }
+                next_plan_attempt_ = now + rclcpp::Duration::from_seconds(replan_retry_interval_);
+                if (++new_plan_failures_ >= 3)
+                {
+                    RCLCPP_ERROR(node_->get_logger(), "EGO_GOAL_FAILED reason=no feasible trajectory from verified stop");
+                    have_target_ = have_trigger_ = have_new_target_ = false;
+                    changeFSMExecState(WAIT_TARGET, "P2_RESUME_NO_PATH");
+                    return;
+                }
+            }
+        }
+        else stable_since.reset();
+        if (elapsed >= old.duration_ + kBrakeRecoveryBudget)
+        {
+            RCLCPP_ERROR(node_->get_logger(), "EGO_GOAL_FAILED reason=handoff stop recovery timed out error=%.3f speed=%.3f",
+                error, speed);
+            if (stable_since && (last_odom_stamp_ - *stable_since).seconds() >= kBrakeDwell)
+            {
+                have_target_ = have_trigger_ = have_new_target_ = false;
+                changeFSMExecState(WAIT_TARGET, "P2_RESUME_TIMEOUT_HOLD");
+            }
+            else
+            {
+                changeFSMExecState(EMERGENCY_STOP, "P2_RESUME_TIMEOUT");
+                publishHoldTrajectory();
+            }
         }
     }
 
@@ -1687,17 +1778,17 @@ namespace ego_planner
             old_reference.v = active_snapshot.velocity_traj_.evaluateDeBoorT(old_t);
             old_reference.a = active_snapshot.acceleration_traj_.evaluateDeBoorT(old_t);
         }
-        // Keep nominal switches continuous through acceleration when the
-        // predicted vehicle is already tracking well. Otherwise use measured
-        // prediction for recovery. Both paths are validated again at DUE.
-        const bool continuous = (old_reference.p - predicted->p).norm() <= 0.5 * switch_position_error_ &&
-                                (old_reference.v - predicted->v).norm() <= 0.5 * switch_velocity_error_;
-        const Eigen::Vector3d start_p = continuous ? old_reference.p : predicted->p;
-        const Eigen::Vector3d start_v = continuous ? old_reference.v : predicted->v;
-        const auto target = selectLocalTarget(start_p);
+        // Optimize from the boundary we actually intend to command. Fitting
+        // from measured p/v and patching them afterwards can invalidate jerk
+        // and collision checks. Measured prediction gates the handoff here
+        // and is checked again before COMMIT and ACTIVATE.
+        if ((old_reference.p - predicted->p).norm() > switch_position_error_ ||
+            (old_reference.v - predicted->v).norm() > switch_velocity_error_)
+            return false;
+        const auto target = selectLocalTarget(old_reference.p);
         const auto fit = [&](bool from_polynomial) {
-            return planner_manager_->reboundReplan(start_p, start_v, old_reference.a, target.position,
-                target.velocity, from_polynomial, false);
+            return planner_manager_->reboundReplan(old_reference.p, old_reference.v, old_reference.a,
+                target.position, target.velocity, from_polynomial, 0, old_t);
         };
         if (!fit(false))
         {
@@ -1730,7 +1821,11 @@ namespace ego_planner
                 auto bridge = withContinuousStart(candidate.position_traj_, old_reference);
                 if (!bridge || !planner_manager_->validateCandidate(*bridge))
                 {
-                    RCLCPP_WARN(node_->get_logger(), "EGO_C2 id=%d rejected bridge dynamics or occupancy", candidate.traj_id_);
+                    RCLCPP_WARN(node_->get_logger(),
+                        "EGO_C2 id=%d rejected bridge dp=%.9f dv=%.9f da=%.9f reason=%s",
+                        candidate.traj_id_, (incoming.p - old_reference.p).norm(),
+                        (incoming.v - old_reference.v).norm(), (incoming.a - old_reference.a).norm(),
+                        bridge ? "dynamics_or_occupancy" : "boundary_fit");
                     planner_manager_->local_data_ = active_snapshot;
                     return false;
                 }
@@ -1756,17 +1851,19 @@ namespace ego_planner
         offer.previous_id = previous_id;
         offer.trajectory = trajectoryMessage(candidate);
         switch_pub_->publish(offer);
+        finish_active_.reset();
         changeFSMExecState(EXEC_TRAJ, "P2_OFFER");
         RCLCPP_INFO(node_->get_logger(),
             "P2_OFFER old_id=%d candidate_id=%d odom_stamp=%.9f plan_start_ros=%.9f plan_finish_ros=%.9f "
-            "planning_ros_sec=%.6f planning_steady_ms=%.3f switch_ros=%.9f lead_sec=%.3f continuous=%d",
+            "planning_ros_sec=%.6f planning_steady_ms=%.3f switch_ros=%.9f lead_sec=%.3f continuous=1",
             previous_id, candidate.traj_id_, odom_stamp.seconds(), plan_start_ros.seconds(), node_->now().seconds(),
-            planning_ros_sec, elapsed * 1000.0, switch_time.seconds(), lead, continuous);
+            planning_ros_sec, elapsed * 1000.0, switch_time.seconds(), lead);
         return true;
     }
 
     void EGOReplanFSM::publishLocalTrajectory()
     {
+        finish_active_.reset();
         cancelSwitch();
         auto& trajectory = planner_manager_->local_data_;
         bspline_pub_->publish(trajectoryMessage(trajectory));
@@ -1823,6 +1920,7 @@ namespace ego_planner
 
     void EGOReplanFSM::publishHoldTrajectory()
     {
+        finish_active_.reset();
         cancelSwitch();
         if (tryBrake()) return;
         if (!have_odom_ || !odom_pos_.allFinite()) {

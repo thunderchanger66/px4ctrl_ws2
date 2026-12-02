@@ -107,6 +107,12 @@ namespace ego_planner
         bool schedulePredictedReplan();
         bool maintainSwitch();
         void recoverFailedSwitch(const char* reason, bool activation_uncertain);
+        struct FinishActiveTrajectory
+        {
+            std::optional<rclcpp::Time> stable_since;
+        };
+        std::optional<FinishActiveTrajectory> finish_active_;
+        void resumeAfterActiveStop(LocalTrajData& old, double elapsed, const Eigen::Vector3d& reference);
         void cancelSwitch();
         void switchStatus(const traj_utils::msg::TrajectorySwitchStatus& msg);
         traj_utils::msg::Bspline trajectoryMessage(LocalTrajData& trajectory) const;
@@ -114,7 +120,6 @@ namespace ego_planner
         /* planning data */
         bool have_trigger_, have_target_, have_odom_, have_new_target_, have_recv_pre_agent_;
         FSM_EXEC_STATE exec_state_;
-        int continously_called_times_{0};
 
         Eigen::Vector3d odom_pos_, odom_vel_, odom_acc_; // odometry state
         Eigen::Quaterniond odom_orient_;
@@ -153,7 +158,7 @@ namespace ego_planner
         rclcpp::Publisher<std_msgs::msg::Empty>::SharedPtr emergency_pub_;
 
         /* helper functions */
-        bool callReboundReplan(bool flag_use_poly_init, bool flag_randomPolyTraj); // front-end and back-end method
+        bool callReboundReplan(bool flag_use_poly_init, int seed_variant = 0);
         bool callEmergencyStop(Eigen::Vector3d stop_pos); // front-end and back-end method
         bool planFromGlobalTraj(int trial_times = 1);
         bool planFromCurrentTraj(int trial_times = 1);
@@ -162,9 +167,7 @@ namespace ego_planner
         // hover and waits for a fresh goal instead of executing stale points.
         void publishHoldTrajectory();
 
-        /* return value: std::pair< Times of the same state be continuously called, current continuously called state > */
         void changeFSMExecState(FSM_EXEC_STATE new_state, string pos_call);
-        std::pair<int, FSM_EXEC_STATE> timesOfConsecutiveStateCalls();
 
         void readGivenWps();
         void planNextWaypoint(Eigen::Vector3d next_wp);

@@ -66,4 +66,16 @@ inline bool canContinueActiveTrajectoryAfterSwitchFailure(
     return safe_remaining > emergency_time + std::max(0.10, retry_interval);
 }
 
+inline bool canFinishActiveTrajectoryAfterSwitchFailure(
+    double elapsed, double duration, double verified_until, const KinematicState& endpoint,
+    bool activation_uncertain, bool state_fresh, bool map_fresh, bool tracking_clear)
+{
+    // An exhausted safe prefix is not a stopping trajectory. The exact end
+    // must be certified, even if only a few milliseconds remain before it.
+    return !activation_uncertain && state_fresh && map_fresh && tracking_clear &&
+        std::isfinite(elapsed) && elapsed >= 0.0 && std::isfinite(duration) && duration > 0.0 &&
+        std::isfinite(verified_until) && verified_until >= duration &&
+        endpoint.p.allFinite() && endpoint.v.norm() <= 1e-6 && endpoint.a.norm() <= 1e-5;
+}
+
 }

@@ -3,6 +3,7 @@
 
 #include <stdlib.h>
 #include <cstdint>
+#include <optional>
 
 #include <bspline_opt/bspline_optimizer.h>
 #include <bspline_opt/quadrotor_feasibility.h>
@@ -29,7 +30,7 @@ namespace ego_planner
         /* main planning interface */
         bool reboundReplan(Eigen::Vector3d start_pt, Eigen::Vector3d start_vel, Eigen::Vector3d start_acc,
                            Eigen::Vector3d end_pt, Eigen::Vector3d end_vel, bool flag_polyInit,
-                           bool flag_randomPolyTraj);
+                           int seed_variant, std::optional<double> previous_seed_time = std::nullopt);
         bool EmergencyStop(Eigen::Vector3d stop_pos);
         bool planGlobalTraj(const Eigen::Vector3d& start_pos, const Eigen::Vector3d& start_vel,
                             const Eigen::Vector3d& start_acc,
@@ -73,7 +74,6 @@ namespace ego_planner
 
         BsplineOptimizer::Ptr bspline_optimizer_;
 
-        int continous_failures_count_{0};
         uint64_t next_plan_attempt_id_{0};
         int last_trajectory_id_{0};
         FeasibilityLimits feasibility_limits_;

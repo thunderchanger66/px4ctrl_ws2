@@ -72,3 +72,39 @@ TEST(TerminalMotion, SlowThreeDimensionalCorrectionAndExactBoundary)
     EXPECT_FALSE(ego_planner::fitTerminalCorrection(start, goal, limits, 8.0, [](auto&) { return false; }));
     EXPECT_FALSE(ego_planner::fitTerminalCorrection(start, goal, limits, 1.0, free));
 }
+
+TEST(TrajectoryBoundary, RetimeKeepsMovingBoundaryAndInteriorPolygon)
+{
+    using namespace ego_planner;
+    const Eigen::MatrixXd controls = Eigen::MatrixXd::Random(3, 10);
+    UniformBspline original(controls, 3, 0.4);
+    const auto start = splineBoundary(original, 0.0);
+    const auto end = splineBoundary(original, original.getTimeSum());
+    auto candidate = retimeUniformCubic(controls, 0.58, start, end);
+    ASSERT_NEAR(candidate.getTimeSum(), original.getTimeSum() * 1.45, 1e-12);
+    EXPECT_TRUE(matchesBoundary(splineBoundary(candidate, 0.0), start));
+    EXPECT_TRUE(matchesBoundary(splineBoundary(candidate, candidate.getTimeSum()), end));
+    EXPECT_TRUE(candidate.getControlPoint().middleCols(3, 4).isApprox(controls.middleCols(3, 4), 1e-12));
+}
+
+TEST(TerminalMotion, SlowTailPreservesIncomingStateAndStationaryGoal)
+{
+    using namespace ego_planner;
+    Eigen::MatrixXd points = Eigen::MatrixXd::Zero(3, 15);
+    for (int i = 0; i <= 12; ++i) points(0, i) = 0.23 * i;
+    points.row(0).tail<2>().setConstant(points(0, 12));
+    UniformBspline original(points, 3, 0.40);
+    auto slowed = softenTerminalApproach(original, 2.0);
+    ASSERT_TRUE(slowed);
+    EXPECT_GT(slowed->getTimeSum(), original.getTimeSum());
+    EXPECT_TRUE(matchesBoundary(splineBoundary(*slowed, 0), splineBoundary(original, 0)));
+    EXPECT_TRUE(matchesBoundary(splineBoundary(*slowed, slowed->getTimeSum()),
+                                splineBoundary(original, original.getTimeSum())));
+    EXPECT_TRUE(matchesBoundary(splineBoundary(*slowed, 0.4), splineBoundary(original, 0.4)));
+    const auto before = splineBoundary(original, original.getTimeSum() - 0.20);
+    const auto after = splineBoundary(*slowed, slowed->getTimeSum() - 0.20);
+    EXPECT_LT(after.v.norm(), before.v.norm());
+    points(0, 14) += 0.2;
+    UniformBspline rolling(points, 3, 0.40);
+    EXPECT_FALSE(softenTerminalApproach(rolling, 2.0));
+}
